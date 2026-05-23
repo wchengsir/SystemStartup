@@ -969,8 +969,13 @@ static void LoadSelinuxPolicy(std::string& policy) {
 //  (5) Re-launch snapuserd and attach it to the dm-user devices from step (2).
 //
 // After this sequence, it is safe to enable enforcing mode and continue booting.
+
+// 这阶段主要是初始化 SELinux.SELinux 是安全加强型 Linux,能够很好的对全部进程强制执行访问控制,
+// 从而让 Android 更好的保护和限制系统服务、控制对应用数据和系统日志的访问,提高系统安全性.
+// 接下来调用 execv 进入到最后阶段 SecondStageMain .
 int SetupSelinux(char** argv) {
     SetStdioToDevNull(argv);
+    // 初始化本阶段内核日志
     InitKernelLogging(argv);
 
     if (REBOOT_BOOTLOADER_ON_PANIC) {
@@ -981,6 +986,7 @@ int SetupSelinux(char** argv) {
 
     MountMissingSystemPartitions();
 
+     //  初始化 SELinux,加载 SELinux 策略
     SelinuxSetupKernelLogging();
 
     LOG(INFO) << "Opening SELinux policy";
@@ -1021,12 +1027,15 @@ int SetupSelinux(char** argv) {
     // store SELabels in their xattrs, such as ext4 do not need an explicit restorecon here,
     // but other file systems do.  In particular, this is needed for ramdisks such as the
     // recovery image for A/B devices.
+    // 再次调用 main 函数,并传入 second_stage 进入第二阶段
+    // 而且此次启动就已经在 SELinux 上下文中运行
     if (selinux_android_restorecon("/system/bin/init", 0) == -1) {
         PLOG(FATAL) << "restorecon failed of /system/bin/init failed";
     }
 
     setenv(kEnvSelinuxStartedAt, std::to_string(start_time.time_since_epoch().count()).c_str(), 1);
 
+    // 进入下一阶段
     const char* path = "/system/bin/init";
     const char* args[] = {path, "second_stage", nullptr};
     execv(path, const_cast<char**>(args));

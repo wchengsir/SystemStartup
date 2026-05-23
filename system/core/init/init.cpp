@@ -337,8 +337,18 @@ Parser CreateApexConfigParser(ActionManager& action_manager, ServiceList& servic
 static void LoadBootScripts(ActionManager& action_manager, ServiceList& service_list) {
     Parser parser = CreateParser(action_manager, service_list);
 
+    // 获取系统属性 ro.boot.init_rc 的值作为脚本的路径,如果为空则按顺序解析脚本
+    // 1 /system/etc/init/   用于核心系统项,例如 SurfaceFlinger, MediaService, Zygote 和 logd.
+    // 2 /vendor/etc/init/   是针对 SoC 供应商的项目,如 SoC 核心功能所需的 actions 或守护进程.
+    // 3 /odm/etc/init/      用于设备制造商的项目,如 actions 或运动传感器或其他外围功能所需的守护进程.
+    // 4 /product/etc/init   用于定制化产品的启动配置和操作
+    // 通过 ParseConfig 来解析 init.rc 配置文件..rc 文件以行为单位,以空格为间隔,以 # 开始代表注释行.
+    // .rc 文件主要包含 Action 、Service 、Command 、Options 、Import ,其中对于 Action 和 Service 的名称都是唯一的,对于重复的命名视为无效.
+    // init.rc 中的 Action 、Service 语句都有相应的类来解析,即 ActionParser 、ServiceParser.
     std::string bootscript = GetProperty("ro.boot.init_rc", "");
     if (bootscript.empty()) {
+        // 解析时根据找到路径读取到的文件按照顺序排序后放到一个 Vector 中,再遍历此 Vector,
+        // 调用 ReadFile 函数将 rc 文件的内容全部保存为字符串,存在 data 中,然后调用 ParseData 进行解析
         parser.ParseConfig("/system/etc/init/hw/init.rc");
         if (!parser.ParseConfig("/system/etc/init")) {
             late_import_paths.emplace_back("/system/etc/init");
@@ -909,6 +919,16 @@ static Result<void> ConnectEarlyStageSnapuserdAction(const BuiltinArguments& arg
     return {};
 }
 
+/*
+SecondStageMain的主要工作总结:
+1. 使用epoll对init子进程的信号进行监听
+2. 初始化系统属性,使用mmap共享内存
+3. 开启属性服务,并注册到epoll中
+4. 加载系统启动脚本”init.rc”
+5. 解析启动脚本,启动相关服务
+*/
+// 在 secondstage 期间会初始化系统的 property 服务,最终调用 LoadBootScripts 方法读取解析 init.rc 文件.
+// 根据配置的 init.rc 文件去分阶段启动对应的 servicemanager 和 zygote 服务.
 int SecondStageMain(int argc, char** argv) {
     if (REBOOT_BOOTLOADER_ON_PANIC) {
         InstallRebootSignalHandlers();
@@ -923,6 +943,7 @@ int SecondStageMain(int argc, char** argv) {
     trigger_shutdown = [](const std::string& command) { shutdown_state.TriggerShutdown(command); };
 
     SetStdioToDevNull(argv);
+    // 初始化本阶段内核日志
     InitKernelLogging(argv);
     LOG(INFO) << "init second stage started!";
 
@@ -974,6 +995,7 @@ int SecondStageMain(int argc, char** argv) {
         UmountDebugRamdisk();
     }
 
+    // 系统属性初始化
     PropertyInit();
 
     // Umount second stage resources after property service has read the .prop files.
@@ -991,6 +1013,7 @@ int SecondStageMain(int argc, char** argv) {
     SelabelInitialize();
     SelinuxRestoreContext();
 
+    // 建立 Epoll
     Epoll epoll;
     if (auto result = epoll.Open(); !result.ok()) {
         PLOG(FATAL) << result.error();
@@ -1001,6 +1024,7 @@ int SecondStageMain(int argc, char** argv) {
     // start it again via ctl.start before init has reaped it.
     epoll.SetFirstCallback(ReapAnyOutstandingChildren);
 
+    // 注册信号处理
     InstallSignalFdHandler(&epoll);
     InstallInitNotifier(&epoll);
     StartPropertyService(&property_fd);
@@ -1029,6 +1053,7 @@ int SecondStageMain(int argc, char** argv) {
 
     InitializeSubcontext();
 
+    // 加载系统启动脚本 "/init.rc"
     ActionManager& am = ActionManager::GetInstance();
     ServiceList& sm = ServiceList::GetInstance();
 
@@ -1054,6 +1079,7 @@ int SecondStageMain(int argc, char** argv) {
     am.QueueBuiltinAction(SetKptrRestrictAction, "SetKptrRestrict");
     am.QueueBuiltinAction(TestPerfEventSelinuxAction, "TestPerfEventSelinux");
     am.QueueBuiltinAction(ConnectEarlyStageSnapuserdAction, "ConnectEarlyStageSnapuserd");
+    // 触发 early-init ,init 等流程,添加到队列中
     am.QueueEventTrigger("early-init");
 
     // Queue an action that waits for coldboot done so we know ueventd has set up all of /dev...
@@ -1087,6 +1113,7 @@ int SecondStageMain(int argc, char** argv) {
 
     // Restore prio before main loop
     setpriority(PRIO_PROCESS, 0, 0);
+    // 解析启动脚本
     while (true) {
         // By default, sleep until something happens. Do not convert far_future into
         // std::chrono::milliseconds because that would trigger an overflow. The unit of boot_clock
@@ -1101,6 +1128,7 @@ int SecondStageMain(int argc, char** argv) {
             HandlePowerctlMessage(*shutdown_command);
         }
 
+        // 依次执行对应 trigger 的 Command,会最终分步执行到所有 rc 文件的启动
         if (!(prop_waiter_state.MightBeWaiting() || Service::is_exec_service_running())) {
             am.ExecuteOneCommand();
             // If there's more work to do, wake up again immediately.

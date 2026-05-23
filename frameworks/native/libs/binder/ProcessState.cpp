@@ -60,6 +60,7 @@ const char* kDefaultDriver = "/dev/binder";
 
 namespace android {
 
+// 主要就是创建 PoolThread 对象并调用其 run 函数启动一个新线程, 而 PoolThread 继承 Thread 并重写了线程入口函数 threadLoop
 class PoolThread : public Thread
 {
 public:
@@ -80,6 +81,7 @@ protected:
 
 sp<ProcessState> ProcessState::self()
 {
+    // 上面已经看过这个函数, 注意这里调用的第二次参数是 false
     return init(kDefaultDriver, false /*requireDefault*/);
 }
 
@@ -93,6 +95,7 @@ sp<ProcessState> ProcessState::selfOrNull()
     return init(nullptr, false /*requireDefault*/);
 }
 
+// sp智能指针引用的 ProcessState 进程单例
 [[clang::no_destroy]] static sp<ProcessState> gProcess;
 [[clang::no_destroy]] static std::mutex gProcessMutex;
 
@@ -121,6 +124,7 @@ sp<ProcessState> ProcessState::init(const char *driver, bool requireDefault)
     }
 
     [[clang::no_destroy]] static std::once_flag gProcessOnce;
+    // call_onece 确保函数或代码片段在多线程环境下,只需要执行一次
     std::call_once(gProcessOnce, [&](){
         if (access(driver, R_OK) == -1) {
             ALOGE("Binder driver %s is unavailable. Using /dev/binder instead.", driver);
@@ -141,6 +145,7 @@ sp<ProcessState> ProcessState::init(const char *driver, bool requireDefault)
         LOG_ALWAYS_FATAL_IF(ret != 0, "pthread_atfork error %s", strerror(ret));
 
         std::lock_guard<std::mutex> l(gProcessMutex);
+         // 1. 创建 sp 智能指针引用的 ProcessState 对象
         gProcess = sp<ProcessState>::make(driver);
     });
 
@@ -194,9 +199,11 @@ void ProcessState::childPostFork() {
     gProcessMutex.unlock();
 }
 
+// 每个支持 Binder 进程间通信机制的进程内都有一个唯一的 processState 对象
 void ProcessState::startThreadPool()
 {
     AutoMutex _l(mLock);
+    // 防止重复启动线程池
     if (!mThreadPoolStarted) {
         if (mMaxThreads == 0) {
             ALOGW("Extra binder thread started, but 0 threads requested. Do not use "
@@ -406,8 +413,10 @@ String8 ProcessState::makeBinderThreadName() {
 void ProcessState::spawnPooledThread(bool isMain)
 {
     if (mThreadPoolStarted) {
+        // 创建 binder 线程名字 binder-xxx
         String8 name = makeBinderThreadName();
         ALOGV("Spawning new pooled thread, name=%s\n", name.string());
+        // 创建一个 Binder 工作线程对象
         sp<Thread> t = sp<PoolThread>::make(isMain);
         t->run(name.string());
         pthread_mutex_lock(&mThreadCountLock);
@@ -494,11 +503,14 @@ String8 ProcessState::getDriverName() {
 }
 
 static base::Result<int> open_driver(const char* driver) {
+    // 3. open 系统调用打开 /dev/binder 驱动设备, 以读写方式, 以及为新建的文件描述符使能 close-on-exec(执行 exec 时关闭) 标志,
+    // 避免文件描述符无意间泄漏给了 fork 创建的子进程
     int fd = open(driver, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
         return base::ErrnoError() << "Opening '" << driver << "' failed";
     }
     int vers = 0;
+    // 检查版本号
     status_t result = ioctl(fd, BINDER_VERSION, &vers);
     if (result == -1) {
         close(fd);
@@ -512,6 +524,7 @@ static base::Result<int> open_driver(const char* driver) {
                              << ")! ioctl() return value: " << result;
     }
     size_t maxThreads = DEFAULT_MAX_BINDER_THREADS;
+    // 设置最大线程数, 该数值为15
     result = ioctl(fd, BINDER_SET_MAX_THREADS, &maxThreads);
     if (result == -1) {
         ALOGE("Binder ioctl to set max threads failed: %s", strerror(errno));
@@ -542,6 +555,7 @@ ProcessState::ProcessState(const char* driver)
         mThreadPoolStarted(false),
         mThreadPoolSeq(1),
         mCallRestriction(CallRestriction::NONE) {
+    // 2. 构造方法里调用 open_driver 执行打开 Binder 驱动逻辑
     base::Result<int> opened = open_driver(driver);
 
     if (opened.ok()) {

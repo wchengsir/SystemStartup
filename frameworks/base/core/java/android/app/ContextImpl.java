@@ -3281,11 +3281,22 @@ class ContextImpl extends Context {
         super.finalize();
     }
 
+    /*
+    createSystemContext() 的内容就是创建一个 LoadedApk, 然后初始化一个 ContextImpl 对象. 
+    创建的 LoadApk 对应 packageName 为 "android", 也就是 framwork-res.apk.
+    由于该 APK 仅供 SystemServer 进程使用, 因此创建的 Context 被定义为 System Context.
+    现在该 LoadedApk 还没有得到 framwork-res.apk 实际的信息. 当 PKMS 启动, 完成对应的解析后, AMS 将重新设置这个 LoadedApk.
+    */
     @UnsupportedAppUsage
     static ContextImpl createSystemContext(ActivityThread mainThread) {
+        // 创建 LoadedApk 类, 代表一个加载到系统中的 APK
+        // 注意此时的 LoadedApk 只是一个空壳
+        // PKMS 还没有启动, 无法得到有效的 ApplicationInfo
         LoadedApk packageInfo = new LoadedApk(mainThread);
+        // 拿到 ContextImpl 的对象
         ContextImpl context = new ContextImpl(null, mainThread, packageInfo,
                 ContextParams.EMPTY, null, null, null, null, null, 0, null, null);
+        // 初始化资源信息
         context.setResources(packageInfo.getResources());
         context.mResources.updateConfiguration(context.mResourcesManager.getConfiguration(),
                 context.mResourcesManager.getDisplayMetrics());

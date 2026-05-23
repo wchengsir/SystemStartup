@@ -256,14 +256,20 @@ public final class BatteryService extends SystemService {
         mBatteryInputSuspended = PowerProperties.battery_input_suspended().orElse(false);
     }
 
+    /*
+    每个属于 SystemServer 的服务都将加入到 ServiceManager 的 binder 线程池中, 以供后续直接获取和管理. 就拿 BatteryService 服务来讲解
+    */
     @Override
     public void onStart() {
         registerHealthCallback();
 
         mBinderService = new BinderService();
+         // 将 BinderService 服务加入 ServiceManager 中.
         publishBinderService("battery", mBinderService);
         mBatteryPropertiesRegistrar = new BatteryPropertiesRegistrar();
+        // 将 batteryproperties 服务加入 ServiceManager 中.
         publishBinderService("batteryproperties", mBatteryPropertiesRegistrar);
+        // 将 BinderService 服务加入到 LocalServices 中.
         publishLocalService(BatteryManagerInternal.class, new LocalService());
     }
 
@@ -1309,6 +1315,8 @@ public final class BatteryService extends SystemService {
         }
     }
 
+    // 继续看看 mBinderService 具体是什么, 又是如何加入到 ServiceManager 中的
+    // 可以看到 mBinderService 就是一个 Binder, 然后调用 publishBinderService 加入到 ServiceManager 中的 binder 线程池中
     private final class BinderService extends Binder {
         @Override protected void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
             if (!DumpUtils.checkDumpPermission(mContext, TAG, pw)) return;

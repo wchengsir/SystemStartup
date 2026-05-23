@@ -266,6 +266,18 @@ import java.util.function.Consumer;
  *
  * {@hide}
  */
+/*
+ActivityThread 是 Android Framework 中一个非常重要的类, 它代表一个应用进程的主线程, 其职责就是调度及执行在该线程中运行的四大组件.
+注意到此处的 ActivityThread 创建于 SystemServer 进程中.
+
+由于 SystemServer 中也运行着一些系统 APK, 例如 framework-res.apk 、SettingsProvider.apk 等, 
+因此也可以认为 SystemServer 是一个特殊的应用进程.
+
+AMS 负责管理和调度进程, 因此 AMS 需要通过 Binder 机制和应用进程通信. 为此, Android 提供了一个 IApplicationThread 接口,
+该接口定义了AMS 和应用进程之间的交互函数.
+
+ActivityThread 的构造函数比较简单, 获取 ResourcesManager 的单例对象, 比较关键的是它的成员变量.
+*/
 public final class ActivityThread extends ClientTransactionHandler
         implements ActivityThreadInternal {
     /** @hide */
@@ -341,10 +353,14 @@ public final class ActivityThread extends ClientTransactionHandler
     static volatile IPackageManager sPackageManager;
     private static volatile IPermissionManager sPermissionManager;
 
+    // 定义了 AMS 与应用通信的接口, 拿到 ApplicationThread 的对象
     @UnsupportedAppUsage
     final ApplicationThread mAppThread = new ApplicationThread();
+    // 拥有自己的 looper, 说明 ActivityThread 确实可以代表事件处理线程
     @UnsupportedAppUsage
     final Looper mLooper = Looper.myLooper();
+    
+    // H 继承 Handler, ActivityThread 中大量事件处理依赖此 Handler
     @UnsupportedAppUsage
     final H mH = new H();
     final Executor mExecutor = new HandlerExecutor(mH);
@@ -355,6 +371,7 @@ public final class ActivityThread extends ClientTransactionHandler
      * #mResourcesManager}. It's only writable if the code is running in activity thread and holding
      * {@link #mResourcesManager}.
      */
+    // 用于保存该进程的 ActivityRecord
     @UnsupportedAppUsage
     final ArrayMap<IBinder, ActivityClientRecord> mActivities = new ArrayMap<>();
     /** Maps from activity token to the pending override configuration. */
@@ -390,6 +407,7 @@ public final class ActivityThread extends ClientTransactionHandler
     // Holds the value of the last reported device ID value from the server for the top activity.
     int mLastReportedDeviceId;
     final ArrayMap<IBinder, CreateServiceData> mServicesData = new ArrayMap<>();
+    // 用于保存进程中的 Service
     @UnsupportedAppUsage
     final ArrayMap<IBinder, Service> mServices = new ArrayMap<>();
     @UnsupportedAppUsage
@@ -409,6 +427,7 @@ public final class ActivityThread extends ClientTransactionHandler
     private boolean mUpdateHttpProxyOnBind = false;
     @UnsupportedAppUsage
     Application mInitialApplication;
+    // 用于保存进程中的 Application
     @UnsupportedAppUsage
     final ArrayList<Application> mAllApplications = new ArrayList<>();
     /**
@@ -2873,6 +2892,7 @@ public final class ActivityThread extends ClientTransactionHandler
     public ContextImpl getSystemContext() {
         synchronized (this) {
             if (mSystemContext == null) {
+                // 调用 ContextImpl 的 静态函数 createSystemContext()
                 mSystemContext = ContextImpl.createSystemContext(this);
             }
             return mSystemContext;
@@ -2881,6 +2901,7 @@ public final class ActivityThread extends ClientTransactionHandler
 
     @NonNull
     public ContextImpl getSystemUiContext() {
+        // 这个方法是用来获取 SystemUi 的 Context, 具体流程与 getSystemContext() 方法类似.
         return getSystemUiContext(DEFAULT_DISPLAY);
     }
 
@@ -2923,6 +2944,8 @@ public final class ActivityThread extends ClientTransactionHandler
         }
     }
 
+    // 这里会通过 ActivityThread.java 的 installSystemApplicationInfo() 方法安装 system application 的信息:
+    // 继续调用 ActivityThread.java 中的方法;
     public void installSystemApplicationInfo(ApplicationInfo info, ClassLoader classLoader) {
         synchronized (this) {
             getSystemContext().installSystemApplicationInfo(info, classLoader);
@@ -7920,6 +7943,10 @@ public final class ActivityThread extends ClientTransactionHandler
         System.exit(0);
     }
 
+    // 对于系统进程而言, ActivityThread 的 attach 函数最重要的工作就是创建了 Instrumentation 、Application 和 Context.
+    // Instrumentation 是 Android 中的一个工具类, 当该类被启用时, 它将优先于应用中其它的类被初始化. 此时, 系统先创建它, 再通过它创建其它组件.
+    // Context 是 Android 中的一个抽象类, 用于维护应用运行环境的全局信息. 通过 Context 可以访问应用的资源和类, 甚至进行系统级的操作, 例如启动 Activity 、发送广播等.
+    // Android 中 Application 类用于保存应用的全局状态.
     @UnsupportedAppUsage
     private void attach(boolean system, long startSeq) {
         sCurrentActivityThread = this;
@@ -7927,6 +7954,7 @@ public final class ActivityThread extends ClientTransactionHandler
         mSystemThread = system;
         mStartSeq = startSeq;
 
+        // 系统进程 system 为 true
         if (!system) {
             android.ddm.DdmHandleAppName.setAppName("<pre-initialized>",
                                                     UserHandle.myUserId());
@@ -7965,10 +7993,14 @@ public final class ActivityThread extends ClientTransactionHandler
             android.ddm.DdmHandleAppName.setAppName("system_process",
                     UserHandle.myUserId());
             try {
+                // 系统进程的处理流程, 该情况只在 SystemServer 中处理
+                // 1. 创建 Instrumentation
                 mInstrumentation = new Instrumentation();
                 mInstrumentation.basicInit(this);
+                // 2. 创建系统 Context
                 ContextImpl context = ContextImpl.createAppContext(
                         this, getSystemContext().mPackageInfo);
+                // 3. 创建 Application
                 mInitialApplication = context.mPackageInfo.makeApplicationInner(true, null);
                 mInitialApplication.onCreate();
             } catch (Exception e) {
@@ -7999,10 +8031,13 @@ public final class ActivityThread extends ClientTransactionHandler
         ViewRootImpl.addConfigCallback(configChangedCallback);
     }
 
+    // systemMain 函数主要作用是: 创建 ActivityThread 对象, 然后调用该对象的 attach 函数.
     @UnsupportedAppUsage
     public static ActivityThread systemMain() {
         ThreadedRenderer.initForSystemProcess();
+        // 1. 创建 ActivityThread 对象
         ActivityThread thread = new ActivityThread();
+        // 2. 调用 attach 方法
         thread.attach(true, 0);
         return thread;
     }

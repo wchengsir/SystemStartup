@@ -2402,6 +2402,17 @@ static jint com_android_internal_os_Zygote_nativeForkAndSpecialize(
     return pid;
 }
 
+/*
+nativeForkSystemServer 方法, 我们可以看到代码分为两个逻辑, 一个是 if(pid ==0), 另一个是 if(pid>0).
+前面我们说到过, fork 进程成功后, 返回两次, 子进程返回0, 父进程返回子进程的 id. 到此 system_server 进程已完成了创建的所有工作.
+1. fork 函数最终返回了一个 pid, 在这里会对 pid 判断, 这里伙伴们需要注意, 虽然 fork 只会执行一次, 但是在返回值上会有两次返回, 这是什么原因呢?
+2. 因为我们在 fork 进程的时候, 我们会在父进程中执行 fork 函数, 同时会将父进程的信息全部拷贝一份, 包括堆栈信息, 也就是代码会在子进程中再次执行一次,
+所以从现象上来看, 在 forkSystemServer 方法执行时, 会有两次返回, 一次是从父进程返回, 一次从子进程中返回, 那么如何判断是在哪个进程呢?
+3. 在 ForkCommon 函数中给了我们答案, 当 pid = 0 时, 因为在子进程中没有创建进程, 因此返回0; 而在父进程中则是会返回创建的子进程 pid; 
+如果返回一个负值, 那么说明创建进程失败了.
+4. 因此, 在 ZygoteInit 调用 forkSystemServer 之后, 会判断其返回值, 如果 pid = 0, 那么就说明创建进程成功了,而且是子进程,
+那么就会执行 handleSystemServerProcess 方法, 此时运行 system_server 进程.
+*/
 NO_STACK_PROTECTOR
 static jint com_android_internal_os_Zygote_nativeForkSystemServer(
         JNIEnv* env, jclass, uid_t uid, gid_t gid, jintArray gids,

@@ -680,7 +680,11 @@ public final class SystemServer implements Dumpable {
     /**
      * The main entry point from zygote.
      */
+    // SystemServer 进程由 Zygote 进程 fork而来,是 Zygote 孵化出的第一个进程. SystemServer 和 Zygote 进程是 Android Framework 层的两大重要进程.
+    // SystemServer 负责启动和管理整个 Java  frameWork. SystemServer 进程在开启的时候, 会初始化 AMS 、WMS 、PMS 等关键服务.
+    // 同时会加载本地系统的服务库, 调用 createSystemContext() 创建系统上下文, 创建 ActivityThread 及开启各种服务等等.
     public static void main(String[] args) {
+        // 主要入口
         new SystemServer().run();
     }
 
@@ -788,6 +792,15 @@ public final class SystemServer implements Dumpable {
         }
     }
 
+    /*
+    这里有几个对象, 我们需要分清楚一些:
+    1. SystemServer: Zygote fork 出来的一个进程, 主要用来管理各类服务;
+    2. SystemService: 所有系统服务的父类, 例如 AMS 、WMS 、PKMS 等都是这个大类的子类;
+    3. SystemServiceManager: 属于 SystemServer 进程, 在 SystemServer 进程启动时创建, SystemServer 真正用于管理服务的类, 其中 startService方 法用于启动服务;
+    4. ServiceManager: 系统服务大管家,用于跨进程通信,例如 app 进程想要与 AMS 通信,那么就需要通过 ServerManager 来完成进程间通信.
+    在 startOtherServices() 方法中会启动 SystemUI, 之后 SystemServer 通知 AMS 系统已准备好, 此时 AMS 启动桌面并且发送 BOOT_COMPLETED 广播.
+    至此,系统层面启动流程结束.
+    */
     private void run() {
         TimingsTraceAndSlog t = new TimingsTraceAndSlog();
         try {
@@ -812,6 +825,7 @@ public final class SystemServer implements Dumpable {
             //
             // NOTE: Most changes made here will need an equivalent change to
             // core/jni/AndroidRuntime.cpp
+            // 设置系统语言、国家、时区相关.
             if (!SystemProperties.get("persist.sys.language").isEmpty()) {
                 final String languageTag = Locale.getDefault().toLanguageTag();
 
@@ -834,7 +848,8 @@ public final class SystemServer implements Dumpable {
 
             // Here we go!
             Slog.i(TAG, "Entered the Android system server!");
-            final long uptimeMillis = SystemClock.elapsedRealtime();
+            final long uptimeMillis = SystemClock.elapsedRealtime(); // 开机时间
+            // 在event.log里输出:"I boot_progress_system_run: 11663",后面的数字代表开机时长,单位ms
             EventLog.writeEvent(EventLogTags.BOOT_PROGRESS_SYSTEM_RUN, uptimeMillis);
             if (!mRuntimeRestart) {
                 FrameworkStatsLog.write(FrameworkStatsLog.BOOT_TIME_EVENT_ELAPSED_TIME_REPORTED,
@@ -871,22 +886,28 @@ public final class SystemServer implements Dumpable {
             Parcel.setStackTraceParceling(true);
 
             // Ensure binder calls into the system always run at foreground priority.
+            // 确保系统 Binder 运行在前台优先级
             BinderInternal.disableBackgroundScheduling(true);
 
             // Increase the number of binder threads in system_server
+            // 设置系统服务的最大 Binder 线程数为 31
             BinderInternal.setMaxThreads(sMaxBinderThreads);
 
             // Prepare the main looper thread (this thread).
+            // 设置 main 线程的优先级, 有此可得主线程就是 SystemServer 进程下的其中线程.
             android.os.Process.setThreadPriority(
                     android.os.Process.THREAD_PRIORITY_FOREGROUND);
             android.os.Process.setCanSelfBackground(false);
-            Looper.prepareMainLooper();
+            // 开始主线程的运行, 和 Looper.loop 配对使用.
+            // 运行在 Looper.prepareMainLooper() ～ Looper.loop(), 之间的就是运行在主线程中
+            Looper.prepareMainLooper(); // 将当前线程初始化为 looper, 将其标记为应用程序的主循环.
             Looper.getMainLooper().setSlowLogThresholdMs(
                     SLOW_DISPATCH_THRESHOLD_MS, SLOW_DELIVERY_THRESHOLD_MS);
 
             SystemServiceRegistry.sEnableServiceNotFoundWtf = true;
 
             // Initialize native services.
+            // 初始化本地服务, 加载 android_servers 库(libandroid_servers.so).
             System.loadLibrary("android_servers");
 
             // Allow heap / perf profiling.
@@ -902,23 +923,34 @@ public final class SystemServer implements Dumpable {
             performPendingShutdown();
 
             // Initialize the system context.
+            // 1. 通过 ActivityThread 来创建 system 上下文.
             createSystemContext();
 
             // Call per-process mainline module initialization.
+            // 初始化 ActivityThread, 创建 TelephonyServiceManager 、StatsServiceManager 、MediaServiceManager.
             ActivityThread.initializeMainlineModules();
 
             // Sets the dumper service
+            // 将 SystemServer 加入 ServiceManager(binder 线程池).
+            // 每个继承自 SystemServer 或属于 SystemServer 进程的服务都将加入到 ServiceManager 中的线程池中.
             ServiceManager.addService("system_server_dumper", mDumper);
             mDumper.addDumpable(this);
 
             // Create the system service manager.
+            // 每个 server 基本上对应了一个 manager, 对外提供的 API 也是只能获取到 manager.
+            // 2. 创建 SystemServiceManager 服务, 它会对系统的服务进行创建、启动和生命周期管理, 启动系统的各种服务.
             mSystemServiceManager = new SystemServiceManager(mSystemContext);
             mSystemServiceManager.setStartInfo(mRuntimeRestart,
                     mRuntimeStartElapsedTime, mRuntimeStartUptime);
             mDumper.addDumpable(mSystemServiceManager);
 
+            // LocalServices 是 system_server 进程中各个服务提供的本地服务.
+            // system_server 进程中每个服务都可以往 LocalServices 放对象.
+            // 有些核心服务是继承自 SystemServer, LocalServices 是公开缓存池目的是解耦.
+            // 启动 SystemServiceManager 服务
             LocalServices.addService(SystemServiceManager.class, mSystemServiceManager);
             // Prepare the thread pool for init tasks that can be parallelized
+            // 构建线程池, 以便并行执行一些初始化任务
             SystemServerInitThreadPool tp = SystemServerInitThreadPool.start();
             mDumper.addDumpable(tp);
 
@@ -955,15 +987,47 @@ public final class SystemServer implements Dumpable {
         RuntimeInit.setDefaultApplicationWtfHandler(SystemServer::handleEarlySystemWtf);
 
         // Start services.
+        // 3. 启动服务
         try {
             t.traceBegin("StartServices");
-            startBootstrapServices(t);
-            startCoreServices(t);
-            startOtherServices(t);
+            startBootstrapServices(t);  // 启动引导服务
+            startCoreServices(t);   // 启动核心服务
+            startOtherServices(t);  // 启动其他服务
+            // 启动在顶点(Apex)中定义的系统服务,是最后一类启动的服务.在此之后,不得启动任何其他服务.这是为了防止在OTA之外更新这些顶点时出现不必要的稳定性问题;并避免将依赖关系从系统分解为顶点
             startApexServices(t);
             // Only update the timeout after starting all the services so that we use
             // the default timeout to start system server.
             updateWatchdogTimeout(t);
+            // 以上的所有服务都由 mSystemServiceManager 来启动, 所以都是继承自 SystemServer.
+            // [引导服务]
+            // Installer                   系统安装 apk 时的一个服务类,启动完成 Installer 服务之后才能启动其他的系统服务.
+            // ActivityManagerService      负责四大组件的启动、切换、调度.
+            // PowerManagerService         计算系统中和 Power 相关的计算,然后决策系统应该如何反应.
+            // LightsService               管理和显示背光 LED.
+            // DisplayManagerService       用来管理所有显示设备.
+            // UserManagerService          多用户模式管理.
+            // SensorService               为系统提供各种感应器服务.
+            // PackageManagerService       用来对 apk 进行安装、解析、删除、卸载等等操作.
+            // [核心服务]
+            // BatteryService              管理电池相关的服务.
+            // UsageStatsService           收集用户使用每一个 APP 的频率、使用时常.
+            // WebViewUpdateService        WebView 更新服务.
+            // [其他服务]
+            // CameraService               摄像头相关服务.
+            // AlarmManagerService         全局定时器管理服务.
+            // InputManagerService         管理输入事件.
+            // WindowManagerService        窗口管理服务.
+            // VrManagerService            VR模式管理服务.
+            // BluetoothService            蓝牙管理服务.
+            // NotificationManagerService  通知管理服务.
+            // DeviceStorageMonitorService 存储相关管理服务.
+            // LocationManagerService      定位管理服务.
+            // AudioService                音频相关管理服务.
+            // [Apex 服务]
+            // Apex 服务是指 Android 操作系统中的一种应用程序启动方式,它允许应用程序在设备启动时以系统服务的形式自动运行.这些服务通常包括系统应用、框架服务和系统UI等.
+            // 它们在设备启动时会自动运行,并为用户提供各种基础功能和界面.
+            // startApexServices 方法会遍历所有已安装的 Apex 服务,并调用它们的启动方法,使它们在系统启动时自动运行.
+            // 该方法在系统启动过程中被调用,是 Android 操作系统启动过程中的一部分
         } catch (Throwable ex) {
             Slog.e("System", "******************************************");
             Slog.e("System", "************ Failure starting system services", ex);
@@ -975,6 +1039,7 @@ public final class SystemServer implements Dumpable {
         StrictMode.initVmDefaults(null);
 
         if (!mRuntimeRestart && !isFirstBootOrUpgrade()) {
+            // 非重启且非第一次开机或者更新时进入
             final long uptimeMillis = SystemClock.elapsedRealtime();
             FrameworkStatsLog.write(FrameworkStatsLog.BOOT_TIME_EVENT_ELAPSED_TIME_REPORTED,
                     FrameworkStatsLog.BOOT_TIME_EVENT_ELAPSED_TIME__EVENT__SYSTEM_SERVER_READY,
@@ -995,6 +1060,7 @@ public final class SystemServer implements Dumpable {
         });
 
         // Loop forever.
+        // 正常情况下, 无限循环等待消息
         Looper.loop();
         throw new RuntimeException("Main thread loop unexpectedly exited");
     }
@@ -1067,11 +1133,16 @@ public final class SystemServer implements Dumpable {
     }
 
     private void createSystemContext() {
+        // 1. 创建 ActivityThread 对象
         ActivityThread activityThread = ActivityThread.systemMain();
+        // 2. 获取 system context
         mSystemContext = activityThread.getSystemContext();
+        // 3. 设置系统主题
         mSystemContext.setTheme(DEFAULT_SYSTEM_THEME);
 
+        // 4. 获取 systemui context
         final Context systemUiContext = activityThread.getSystemUiContext();
+        // 5. 设置 systemUI 主题
         systemUiContext.setTheme(DEFAULT_SYSTEM_THEME);
     }
 
@@ -1081,6 +1152,7 @@ public final class SystemServer implements Dumpable {
      * in one place here.  Unless your service is also entwined in these dependencies, it should be
      * initialized in one of the other functions.
      */
+    // 在该方法中启动引导服务, 在其中启动了 ATM 和 AMS 服务, 通过 AMS 安装 Installer 、初始化 Power, 设置系统进程等.
     private void startBootstrapServices(@NonNull TimingsTraceAndSlog t) {
         t.traceBegin("startBootstrapServices");
 
@@ -1097,7 +1169,9 @@ public final class SystemServer implements Dumpable {
 
         // Start the watchdog as early as possible so we can crash the system server
         // if we deadlock during early boot
+        // 尽早启动看门狗, 以便在早期启动过程中出现死锁时使系统服务器崩溃.
         t.traceBegin("StartWatchdog");
+         // 启动看门狗, 看门狗需要定时喂狗, 若喂狗超时则会触发重启, 以便知道进程和服务是否正常运行.
         final Watchdog watchdog = Watchdog.getInstance();
         watchdog.start();
         mDumper.addDumpable(watchdog);
@@ -1129,6 +1203,7 @@ public final class SystemServer implements Dumpable {
         // Wait for installd to finish starting up so that it has a chance to
         // create critical directories such as /data/user with the appropriate
         // permissions.  We need this to complete before we initialize other services.
+        // 通过 mSystemServiceManager 来启动 Installer 服务, 管理应用的安装与卸载.
         t.traceBegin("StartInstaller");
         Installer installer = mSystemServiceManager.startService(Installer.class);
         t.traceEnd();
@@ -1146,10 +1221,12 @@ public final class SystemServer implements Dumpable {
         t.traceEnd();
 
         // Uri Grants Manager.
+        // 通过 mSystemServiceManager 来启动 UriGrantsManagerService, 管理 Uri.
         t.traceBegin("UriGrantsManagerService");
         mSystemServiceManager.startService(UriGrantsManagerService.Lifecycle.class);
         t.traceEnd();
 
+        // 通过 mSystemServiceManager 来启动 PowerStatsService, 管理电源状态.
         t.traceBegin("StartPowerStatsService");
         // Tracks rail data to be used for power statistics.
         mSystemServiceManager.startService(PowerStatsService.class);
@@ -1171,14 +1248,19 @@ public final class SystemServer implements Dumpable {
         t.traceEnd();
 
         // Activity manager runs the show.
+        // 1. 通过 mSystemServiceManager 来启动 ActivityTaskManagerService, 管理 Activity 任务栈.
+        // Android10 新引入功能, 用来管理 Activity的启动、调度等功能
         t.traceBegin("StartActivityManager");
         // TODO: Might need to move after migration to WM.
         ActivityTaskManagerService atm = mSystemServiceManager.startService(
                 ActivityTaskManagerService.Lifecycle.class).getService();
+        // 2. 启动 AMS, 并将 ATMS 注入
         mActivityManagerService = ActivityManagerService.Lifecycle.startService(
                 mSystemServiceManager, atm);
+        // 3. 让 ActivityManagerService 拿到 systemServer, 例如可以通过 mSystemServiceManager 来判断系统是否启动完成.
         mActivityManagerService.setSystemServiceManager(mSystemServiceManager);
         mActivityManagerService.setInstaller(installer);
+        // 4. 利用 atm, 获取 WindowManagerGlobalLock
         mWindowManagerGlobalLock = atm.getGlobalLock();
         t.traceEnd();
 
@@ -1197,6 +1279,7 @@ public final class SystemServer implements Dumpable {
         // Native daemons may be watching for it to be registered so it must be ready
         // to handle incoming binder calls immediately (including being able to verify
         // the permissions for those calls).
+        // 启用 PowerManagerService 服务, 电源管理服务.
         t.traceBegin("StartPowerManager");
         mPowerManagerService = mSystemServiceManager.startService(PowerManagerService.class);
         t.traceEnd();
@@ -1211,6 +1294,7 @@ public final class SystemServer implements Dumpable {
 
         // Now that the power manager has been started, let the activity manager
         // initialize power management features.
+        // 5. 初始化 PowerManager
         t.traceBegin("InitPowerManagement");
         mActivityManagerService.initPowerManagement();
         t.traceEnd();
@@ -1227,6 +1311,7 @@ public final class SystemServer implements Dumpable {
         PackageWatchdog.getInstance(mSystemContext).noteBoot();
 
         // Manages LEDs and display backlight so we need it to bring up the display.
+        // 启动屏幕亮度服务, 比如亮度调整.
         t.traceBegin("StartLightsService");
         mSystemServiceManager.startService(LightsService.class);
         t.traceEnd();
@@ -1247,6 +1332,7 @@ public final class SystemServer implements Dumpable {
 
         // Display manager is needed to provide display metrics before package manager
         // starts up.
+        // 启动屏幕显示服务.
         t.traceBegin("StartDisplayManager");
         mDisplayManagerService = mSystemServiceManager.startService(DisplayManagerService.class);
         t.traceEnd();
@@ -1273,6 +1359,7 @@ public final class SystemServer implements Dumpable {
         t.traceBegin("StartPackageManagerService");
         try {
             Watchdog.getInstance().pauseWatchingCurrentThread("packagemanagermain");
+            // 启动 PMS, 包管理服务.
             mPackageManagerService = PackageManagerService.main(
                     mSystemContext, installer, domainVerificationService,
                     mFactoryTestMode != FactoryTest.FACTORY_TEST_OFF);
@@ -1323,6 +1410,7 @@ public final class SystemServer implements Dumpable {
         t.traceEnd();
 
         // Set up the Application instance for the system process and get started.
+        // 6. 设置系统进程
         t.traceBegin("SetSystemProcess");
         mActivityManagerService.setSystemProcess();
         t.traceEnd();
@@ -1364,6 +1452,7 @@ public final class SystemServer implements Dumpable {
 
         // The sensor service needs access to package manager service, app ops
         // service, and permissions service, therefore we start it after them.
+        // 启动传感器服务.
         t.traceBegin("StartSensorService");
         mSystemServiceManager.startService(SensorService.class);
         t.traceEnd();
@@ -1381,12 +1470,14 @@ public final class SystemServer implements Dumpable {
         mSystemServiceManager.startService(SystemConfigService.class);
         t.traceEnd();
 
+        // 管理电池相关的服务, 用于统计电池电量, 需要 LightService.
         t.traceBegin("StartBatteryService");
         // Tracks the battery level.  Requires LightService.
         mSystemServiceManager.startService(BatteryService.class);
         t.traceEnd();
 
         // Tracks application usage stats.
+        // 用于统计应用使用情况
         t.traceBegin("StartUsageService");
         mSystemServiceManager.startService(UsageStatsService.class);
         mActivityManagerService.setUsageStatsManager(
@@ -1395,42 +1486,50 @@ public final class SystemServer implements Dumpable {
 
         // Tracks whether the updatable WebView is in a ready state and watches for update installs.
         if (mPackageManager.hasSystemFeature(PackageManager.FEATURE_WEBVIEW)) {
+            // 跟踪可更新的 WebView 是否处于就绪状态, 并监视更新安装
             t.traceBegin("StartWebViewUpdateService");
             mWebViewUpdateService = mSystemServiceManager.startService(WebViewUpdateService.class);
             t.traceEnd();
         }
 
         // Tracks and caches the device state.
+        // 跟踪和缓存设备状态
         t.traceBegin("StartCachedDeviceStateService");
         mSystemServiceManager.startService(CachedDeviceStateService.class);
         t.traceEnd();
 
         // Tracks cpu time spent in binder calls
+        // 跟踪在绑定器调用中花费的 cpu 时间
         t.traceBegin("StartBinderCallsStatsService");
         mSystemServiceManager.startService(BinderCallsStatsService.LifeCycle.class);
         t.traceEnd();
 
         // Tracks time spent in handling messages in handlers.
+        // 跟踪处理程序中处理消息所花费的时间
         t.traceBegin("StartLooperStatsService");
         mSystemServiceManager.startService(LooperStatsService.Lifecycle.class);
         t.traceEnd();
 
         // Manages apk rollbacks.
+        // 管理 apk 回滚
         t.traceBegin("StartRollbackManagerService");
         mSystemServiceManager.startService(ROLLBACK_MANAGER_SERVICE_CLASS);
         t.traceEnd();
 
         // Tracks native tombstones.
+        // 追踪 native tombstones.
         t.traceBegin("StartNativeTombstoneManagerService");
         mSystemServiceManager.startService(NativeTombstoneManagerService.class);
         t.traceEnd();
 
         // Service to capture bugreports.
+        // 捕获 bugreports 的服务
         t.traceBegin("StartBugreportManagerService");
         mSystemServiceManager.startService(BugreportManagerService.class);
         t.traceEnd();
 
         // Service for GPU and GPU driver.
+        // 硬件显示服务
         t.traceBegin("GpuService");
         mSystemServiceManager.startService(GpuService.class);
         t.traceEnd();
@@ -1546,6 +1645,7 @@ public final class SystemServer implements Dumpable {
             if (mPackageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE)
                     || mPackageManager.hasSystemFeature(PackageManager.FEATURE_TELECOM)
                     || mPackageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) {
+                // 启动通话相关核心服务
                 t.traceBegin("StartTelecomLoaderService");
                 mSystemServiceManager.startService(TelecomLoaderService.class);
                 t.traceEnd();
@@ -1564,6 +1664,7 @@ public final class SystemServer implements Dumpable {
             mContentResolver = context.getContentResolver();
 
             // The AccountManager must come before the ContentService
+            // 启动用户管理服务, 必现在 StartContentService 之前
             t.traceBegin("StartAccountManagerService");
             mSystemServiceManager.startService(ACCOUNT_SERVICE_CLASS);
             t.traceEnd();
@@ -1630,6 +1731,7 @@ public final class SystemServer implements Dumpable {
             mSystemServiceManager.startService(ALARM_MANAGER_SERVICE_CLASS);
             t.traceEnd();
 
+            // 创建 IMS
             t.traceBegin("StartInputManagerService");
             inputManager = new InputManagerService(context);
             t.traceEnd();
@@ -1644,6 +1746,7 @@ public final class SystemServer implements Dumpable {
                 t.traceEnd();
             }
 
+            // 启动 WMS
             t.traceBegin("StartWindowManagerService");
             // WMS needs sensor service ready
             mSystemServiceManager.startBootPhase(t, SystemService.PHASE_WAIT_FOR_SENSOR_SERVICE);
@@ -1655,6 +1758,7 @@ public final class SystemServer implements Dumpable {
                     /* allowIsolated= */ false, DUMP_FLAG_PRIORITY_CRITICAL);
             t.traceEnd();
 
+            // 设置 WindowManager
             t.traceBegin("SetWindowManagerService");
             mActivityManagerService.setWindowManager(wm);
             t.traceEnd();
@@ -1686,6 +1790,7 @@ public final class SystemServer implements Dumpable {
                 t.traceEnd();
             }
 
+            // 启动 IMS
             t.traceBegin("StartInputManager");
             inputManager.setWindowManagerCallbacks(wm.getInputManagerCallback());
             inputManager.start();
@@ -2266,6 +2371,7 @@ public final class SystemServer implements Dumpable {
             }
 
             if (context.getResources().getBoolean(R.bool.config_enableWallpaperService)) {
+                // 启动壁纸管理服务
                 t.traceBegin("StartWallpaperManagerService");
                 mSystemServiceManager.startService(WALLPAPER_SERVICE_CLASS);
                 t.traceEnd();
@@ -2337,6 +2443,7 @@ public final class SystemServer implements Dumpable {
             }
 
             // Start ADB Debugging Service
+            // 启动 ADB 服务
             t.traceBegin("StartAdbService");
             try {
                 mSystemServiceManager.startService(ADB_SERVICE_CLASS);
@@ -2987,6 +3094,7 @@ public final class SystemServer implements Dumpable {
             t.traceEnd();
             t.traceBegin("StartObservingNativeCrashes");
             try {
+                // 1. 监控 Native 的 crash
                 mActivityManagerService.startObservingNativeCrashes();
             } catch (Throwable e) {
                 reportWtf("observing native crashes", e);
@@ -3012,6 +3120,7 @@ public final class SystemServer implements Dumpable {
                     traceLog.traceBegin(WEBVIEW_PREPARATION);
                     ConcurrentUtils.waitForFutureNoInterrupt(mZygotePreload, "Zygote preload");
                     mZygotePreload = null;
+                    // 2. 启动 WebView
                     mWebViewUpdateService.prepareWebViewInSystemServer();
                     traceLog.traceEnd();
                 }, WEBVIEW_PREPARATION);
@@ -3067,6 +3176,7 @@ public final class SystemServer implements Dumpable {
                 }
                 t.traceEnd();
             }
+            // 4. 执行一系列服务的 systemReady 方法
             t.traceBegin("MakeNetworkManagementServiceReady");
             try {
                 if (networkManagementF != null) {
@@ -3131,6 +3241,7 @@ public final class SystemServer implements Dumpable {
             mSystemServiceManager.startBootPhase(t, SystemService.PHASE_THIRD_PARTY_APPS_CAN_START);
             t.traceEnd();
 
+            // 5. 执行一系列服务的 systemRunning 方法
             if (hsumBootUserInitializer != null) {
                 t.traceBegin("HsumBootUserInitializer.systemRunning");
                 hsumBootUserInitializer.systemRunning(t);
@@ -3260,6 +3371,7 @@ public final class SystemServer implements Dumpable {
 
         t.traceBegin("StartSystemUI");
         try {
+            // 3. 开启系统界面
             startSystemUi(context, windowManagerF);
         } catch (Throwable e) {
             reportWtf("starting System UI", e);
@@ -3407,12 +3519,15 @@ public final class SystemServer implements Dumpable {
         t.traceEnd();
     }
 
+    // 启动 systemUI 服务, 服务名称 "com.android.systemui/.SystemUIService"
     private static void startSystemUi(Context context, WindowManagerService windowManager) {
         PackageManagerInternal pm = LocalServices.getService(PackageManagerInternal.class);
         Intent intent = new Intent();
+        // 获取 SystemUI 的 Component
         intent.setComponent(pm.getSystemUiServiceComponent());
         intent.addFlags(Intent.FLAG_DEBUG_TRIAGED_MISSING);
         //Slog.d(TAG, "Starting service: " + intent);
+        // 启动 SystemUI 服务
         context.startServiceAsUser(intent, UserHandle.SYSTEM);
         windowManager.onSystemUiStarted();
     }

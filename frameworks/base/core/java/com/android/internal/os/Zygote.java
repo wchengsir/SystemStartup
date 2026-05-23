@@ -489,6 +489,7 @@ public final class Zygote {
             int[][] rlimits, long permittedCapabilities, long effectiveCapabilities) {
         ZygoteHooks.preFork();
 
+        // 通过 jni 调用 native 方法, 最终 fork 一个进程
         int pid = nativeForkSystemServer(
                 uid, gid, gids, runtimeFlags, rlimits,
                 permittedCapabilities, effectiveCapabilities);

@@ -1215,6 +1215,7 @@ extern "C" jint JNI_CreateJavaVM(JavaVM** p_vm, JNIEnv** p_env, void* vm_args) {
     options.push_back(std::make_pair(std::string(option->optionString), option->extraInfo));
   }
   bool ignore_unrecognized = args->ignoreUnrecognized;
+  // 通过 Runtime 的 create 方法创建单例的 Runtime 对象，它就是 ART 虚拟机的前身
   if (!Runtime::Create(options, ignore_unrecognized)) {
     return JNI_ERR;
   }
@@ -1230,7 +1231,9 @@ extern "C" jint JNI_CreateJavaVM(JavaVM** p_vm, JNIEnv** p_env, void* vm_args) {
   // everything set up before we start using JNI.
   android::InitializeNativeLoader();
 
+  // 获取刚刚创建的 runtime 对象
   Runtime* runtime = Runtime::Current();
+  // 启动 runtime
   bool started = runtime->Start();
   if (!started) {
     delete Thread::Current()->GetJniEnv();

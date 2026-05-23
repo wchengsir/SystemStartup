@@ -50,6 +50,14 @@ AsanReportCallback(const char* str) {
 
 using namespace android::init;
 
+// init 进程的入口 为 main.cpp 类的 main 方法.
+/*
+main 方法 主要执行了三步
+1. FirstStageMain
+2. SetupSelinux
+3. SecondStageMain
+init 进程启动的第一步,主要是挂载相关的文件系统
+*/
 int main(int argc, char** argv) {
 #if __has_feature(address_sanitizer)
     __asan_set_error_report_callback(AsanReportCallback);
@@ -58,11 +66,13 @@ int main(int argc, char** argv) {
 #endif
     // Boost prio which will be restored later
     setpriority(PRIO_PROCESS, 0, -20);
+    // 创建设备节点、权限设定等
     if (!strcmp(basename(argv[0]), "ueventd")) {
         return ueventd_main(argc, argv);
     }
 
     if (argc > 1) {
+        // 初始化日志系统
         if (!strcmp(argv[1], "subcontext")) {
             android::base::InitLogging(argv, &android::base::KernelLogger);
             const BuiltinFunctionMap& function_map = GetBuiltinFunctionMap();
@@ -70,14 +80,18 @@ int main(int argc, char** argv) {
             return SubcontextMain(argc, argv, &function_map);
         }
 
+        // 2.创建安全增强型 Linux（ SELinux ）
         if (!strcmp(argv[1], "selinux_setup")) {
             return SetupSelinux(argv);
         }
 
+        // 3.解析 init.rc 文件、提供服务、创建 epoll 与处理子进程的终止等
         if (!strcmp(argv[1], "second_stage")) {
             return SecondStageMain(argc, argv);
         }
     }
 
+    // 代码会执行多次,首次通过 try_to_run_init_process (kernel-6.1/init/main.c) 执行时没有额外的命令行参数,所以会直接执行 FirstStageMain
+    // 1.挂载相关文件系统
     return FirstStageMain(argc, argv);
 }

@@ -172,6 +172,16 @@ int sched_rr_get_interval(pid_t __pid, struct timespec* _Nonnull __quantum);
  * Returns the pid of the child to the caller on success and
  * returns -1 and sets `errno` on failure.
  */
+/*
+以下是 clone 函数的参数说明:
+fn: 指向子进程要执行的函数的指针.
+child_stack: 为子进程分配的堆栈地址.
+flags: 用于设置子进程的属性,如是否与父进程共享地址空间、文件系统、文件描述符、信号处理程序等.
+arg: 传递给子进程的参数.
+
+通过设置不同的flags标志,可以控制子进程与父进程之间的资源共享情况.例如,设置 CLONE_VM 标志可以共享地址空间,设置 CLONE_FS 标志可以共享文件系统信息等.
+clone函数的返回值表示创建的子进程的 PID(进程标识符).在子进程中, clone 函数返回0；在父进程中,返回子进程的 PID.
+*/
 int clone(int (* __BIONIC_COMPLICATED_NULLNESS __fn)(void* __BIONIC_COMPLICATED_NULLNESS ), void* __BIONIC_COMPLICATED_NULLNESS __child_stack, int __flags, void* _Nullable __arg, ...) __INTRODUCED_IN_ARM(9) __INTRODUCED_IN_X86(17);
 
 /**

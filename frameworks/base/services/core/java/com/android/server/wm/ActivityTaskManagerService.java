@@ -311,6 +311,17 @@ import java.util.Set;
  *
  * {@hide}
  */
+/*
+ATMS创建流程:
+1. SystemServer: 依次调用 main() 、run() 、startBootstrapServices(), 再调用 SystemServiceManager 的 startService() 方法, 并将 Lifecyle.class 传入;
+2. SystemServiceManager: startService() 方法通过反射调用 Lifecyle 的构造方法, 生成 Lifecyle 对象;
+3. Lifecyle: 构造方法中调用 ATMS 的构造方法创建 ATMS 对象, 并通过 getService() 方法返回 ATMS 对象.
+ActivityTaskManagerService 简称 ATMS, Android10 中引入新功能, 用来管理 Activity 的启动、调度等功能. 紧接上面的流程,
+在 SystemServer 在 startBootstrapServices() 方法中会去启动 ATMS.
+从 SystemServiceManager() 中, 可以知道 SystemServiceManager.startService() 最终调用的是启动对象中的 onStart 方法,
+因此 ATM 启动, 这里最终会调用 ActivityTaskManagerService.Lifecycle.onStart() 来启动 ATMS 服务;
+注意到 atms 和 ams 传入的是 Lifecycle.class, 我们来看看为什么需要这样做:
+*/
 public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
     private static final String TAG = TAG_WITH_CLASS_NAME ? "ActivityTaskManagerService" : TAG_ATM;
     static final String TAG_ROOT_TASK = TAG + POSTFIX_ROOT_TASK;
@@ -381,6 +392,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
     final VisibleActivityProcessTracker mVisibleActivityProcessTracker;
 
     /* Global service lock used by the package the owns this service. */
+    // 获取 GlobalLock 对象
     final WindowManagerGlobalLock mGlobalLock = new WindowManagerGlobalLock();
     /**
      * It is the same instance as {@link #mGlobalLock}, just declared as a type that the
@@ -390,9 +402,12 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
      * @see WindowManagerThreadPriorityBooster
      */
     final Object mGlobalLockWithoutBoost = mGlobalLock;
+    // ActivityStackSupervisor 是 ATM 中用来管理 Activity 启动和调度的核心类
     ActivityTaskSupervisor mTaskSupervisor;
     ActivityClientController mActivityClientController;
+    // Activity 容器的根节点
     RootWindowContainer mRootWindowContainer;
+    // WMS 负责窗口的管理
     WindowManagerService mWindowManager;
     private UserManagerService mUserManager;
     private AppOpsManager mAppOpsManager;
@@ -403,6 +418,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
     /** All processes we currently have running mapped by pid and uid */
     final WindowProcessControllerMap mProcessMap = new WindowProcessControllerMap();
     /** This is the process holding what we currently consider to be the "home" activity. */
+    // 这是我们目前认为是 "Home" Activity 的过程
     volatile WindowProcessController mHomeProcess;
     /** The currently running heavy-weight process, if any. */
     volatile WindowProcessController mHeavyWeightProcess;
@@ -843,15 +859,22 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
         }
     };
 
+    // 在 ActivityTaskManagerService 的构造方法中初始化了 ActivityThread 实例, 它的使用会在之后慢慢展开, 此处给出 ActivityThread 的官方解释:
+    // 它管理应用程序进程中主线程的执行、调度和执行 activities 、broadcasts 和其他 ActivityManagerService 请求的其他操作.
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     public ActivityTaskManagerService(Context context) {
+        // 拿到 System Context
         mContext = context;
         mFactoryTest = FactoryTest.getMode();
+        // 取出的是 ActivityThread 的静态变量 sCurrentActivityThread
+        // 这意味着 mSystemThread 与 SystemServer 中的 ActivityThread 一致
         mSystemThread = ActivityThread.currentActivityThread();
+        // 拿到 System UI Context
         mUiContext = mSystemThread.getSystemUiContext();
         mLifecycleManager = new ClientLifecycleManager();
         mVisibleActivityProcessTracker = new VisibleActivityProcessTracker(this);
-        mInternal = new LocalService();
+        // 拿到 LocalService 的对象
+        mInternal = new LocalService(); // ActivityTaskManagerInternal 的子类
         GL_ES_VERSION = SystemProperties.getInt("ro.opengles.version", GL_ES_VERSION_UNDEFINED);
         mWindowOrganizerController = new WindowOrganizerController(this);
         mTaskOrganizerController = mWindowOrganizerController.mTaskOrganizerController;
@@ -879,6 +902,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
         synchronized (mGlobalLock) {
             mTaskSupervisor.initPowerManagement();
             final PowerManager pm = (PowerManager) mContext.getSystemService(Context.POWER_SERVICE);
+            // 持有 PowerManagerInternal service 引用
             mPowerManagerInternal = LocalServices.getService(PowerManagerInternal.class);
             mVoiceWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "*voice*");
             mVoiceWakeLock.setReferenceCounted(false);
@@ -971,6 +995,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
         }
     }
 
+    // 获取 ATMS 的全局 Lock
     public WindowManagerGlobalLock getGlobalLock() {
         return mGlobalLock;
     }
@@ -1170,21 +1195,31 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
         return mActivityInterceptorCallbacks;
     }
 
+    // 该方法在启动 ActivityTaskManagerService 时会被调用, 在 Lifecycle.onStart() 中调用了该 start().
     private void start() {
+        // mInternal 是创建的 LocalService 对象, 它是 ActivityTaskManagerService 的内部类, 继承了 ActivityTaskManagerInternal的抽象类.
+        // 这里的 addService() 方法会将 ActivityTaskManagerInternal 添加到本地服务的全局注册表中.
+        // Activity Task Manager 的本地系统服务接口, 只能在 system server 进程中使用
         LocalServices.addService(ActivityTaskManagerInternal.class, mInternal);
     }
 
+    // 静态内部类, 继承 SystemService, 说明它是一个系统 service
     public static final class Lifecycle extends SystemService {
         private final ActivityTaskManagerService mService;
 
         public Lifecycle(Context context) {
+            // 这个 context 是 SystemServiceManager 传递过来的系统上下文,
+            // 即 ContextImpl.getSystemContext() 返回的实例
             super(context);
+            // 1. 创建 ActivityTaskManagerService 对象
             mService = new ActivityTaskManagerService(context);
         }
 
         @Override
         public void onStart() {
+            // 由 SystemService 调用 ServiceManager.addService() 加入到 servicemanager 进程中管理
             publishBinderService(Context.ACTIVITY_TASK_SERVICE, mService);
+             // 2. 启动 ATMS 服务
             mService.start();
         }
 
@@ -1203,6 +1238,8 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
             }
         }
 
+        // 返回的是 new 的 ActivityTaskManagerService 实例, SystemSever 中使用
+        // SystemServiceManager.startService() 后调用的 getService() 就是调用该方法
         public ActivityTaskManagerService getService() {
             return mService;
         }
@@ -6286,9 +6323,11 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
             }
         }
 
+        // 启动 Home Activity
         @Override
         public boolean startHomeOnAllDisplays(int userId, String reason) {
             synchronized (mGlobalLock) {
+                // 调用 RootWindowContainer 的 startHomeOnAllDisplays(), 最终到 startHomeOnDisplay()
                 return mRootWindowContainer.startHomeOnAllDisplays(userId, reason);
             }
         }

@@ -1,9 +1,31 @@
+# Zygote 进程是 Android 中所有 Java 进程的父进程. Zygote 进程在 Init 进程启动过程中被以 service 服务的形式启动. 
+# 从 android5.0 开始, android 开始支持 64 位的编译, zygote 本身也就有了 32 位和 64 位的区别, 
+# 所以在这里用 ro.zygote 属性来控制启动不同版本的 zygote 进程. init.rc 位于 /system/core/rootdir 下.
+# 在这个路径下还包括四个关于 zygote 的 rc 文件. 分别是 Init.zygote32.rc, Init.zygote32_64.rc, Init.zygote64.rc, Init.zygote64_32.rc.
+# 由硬件决定调用哪个文件.由于现在新款手机大多只支持 64 位应用, 以 init.zygote64.rc 为例,其内容如下
+
+# Zygote 进程主要做了以下工作:
+# 1. 加载虚拟机,并为JVM注册JNI方法
+# 2. 提前加载类 PreloadClasses
+# 3. 提前加载资源 PreLoadResouces
+# 4. fork system_server
+# 5. 调用 runSelectLoop 方法, 等待进程孵化请求
+# zygote进程在fork子进程的时候可以共享虚拟机和资源,从而加快进程的启动速度,节省内存.
+
+# 在 Init.zygote64.rc 文件中, 定义了两个 zygote 服务: zygote 和 zygote_secondary. 由关键字 service 告诉 init 进程创建一个名为 zygote 的进程,
+# 这个进程的要执行的程是 /system/bin/app_process64 , 给这个进程传递了有五个参数,分别是
+# 1. Xzygote
+# 2. /system/bin
+# 3. –zygote
+# 4. –start-system-server
+# 5. –socket-name=zygote
+# zygote 最初的名字是 app_process, 他对应的源代码是 app_main(), init 进程解析 init.zygote64.rc 配置文件之后, 会调用 app_process
 service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-system-server --socket-name=zygote
-    class main
+    class main  # 伴随着 main class 的启动而启动
     priority -20
     user root
     group root readproc reserved_disk
-    socket zygote stream 660 root system
+    socket zygote stream 660 root system    # 创建 socket
     socket usap_pool_primary stream 660 root system
     onrestart exec_background - system system -- /system/bin/vdc volume abort_fuse
     onrestart write /sys/power/state on
@@ -12,9 +34,9 @@ service zygote /system/bin/app_process64 -Xzygote /system/bin --zygote --start-s
     onrestart write /sys/power/wake_lock zygote_kwl
     onrestart restart audioserver
     onrestart restart cameraserver
-    onrestart restart media
+    onrestart restart media # 当 zygote 重启时, 则会重启 media
     onrestart restart media.tuner
-    onrestart restart netd
+    onrestart restart netd  # 当 zygote重启时, 则会重启 netd 网络管理
     onrestart restart wificond
     onrestart restart vendor.input-default
     task_profiles ProcessCapacityHigh MaxPerformance

@@ -307,6 +307,7 @@ public class RuntimeInit {
         Class<?> cl;
 
         try {
+            // 反射获取 main 方法
             cl = Class.forName(className, true, classLoader);
         } catch (ClassNotFoundException ex) {
             throw new RuntimeException(
@@ -337,6 +338,9 @@ public class RuntimeInit {
          * clears up all the stack frames that were required in setting
          * up the process.
          */
+        // 这个会在 ZygoteInit.main 方法被捕获, 他通过调用异常的 run 方法来响应.也就是 findStaticMain()方法中抛出的异常 MethodAndArgsCaller, 从而进入 caller.run()方法.
+        // 返回一个 Runnable, 在 Zygote 的 main() 方法中执行器 run() 方法
+        // 之前的版本是抛出一个异常, 在 main() 方法中捕获, 注释误导人
         return new MethodAndArgsCaller(m, argv);
     }
 
@@ -379,6 +383,7 @@ public class RuntimeInit {
         Trace.traceEnd(Trace.TRACE_TAG_ACTIVITY_MANAGER);
 
         // Remaining arguments are passed to the start class's static main
+        // findStaticMain 来运行 args 的 startClass 的 main 方法
         return findStaticMain(args.startClass, args.startArgs, classLoader);
     }
 
@@ -535,6 +540,9 @@ public class RuntimeInit {
      * Helper class which holds a method and arguments and can call them. This is used as part of
      * a trampoline to get rid of the initial process setup stack frames.
      */
+    // 通过反射的方式, 进入 SystemServer 的 main 方法.
+    // (为什么旧版本要通过抛出异常的方式进入 main 方法呢? 因为从 ZygoteInit 的 main 开始 fork 一个进程出来, 经过了层层调用,
+    // 系统中累积了不少栈帧, 为了一个创建一个干干净净的进程, 需要清除里面的栈帧, 故抛出这个异常.)
     static class MethodAndArgsCaller implements Runnable {
         /** method to call */
         private final Method mMethod;
@@ -547,6 +555,8 @@ public class RuntimeInit {
             mArgs = args;
         }
 
+        // MethodAndArgsCaller 继承自 Runnable 并实现了 run 方法, 在 ZygoteInit.java 中调用 forkSystemServer(abiList, zygoteSocketName, zygoteServer)
+        // 返回 Runnable 对象后回调他的 run 方法, run 方法的实现, 通过反射调用 systemserver 的 main方法
         public void run() {
             try {
                 mMethod.invoke(null, new Object[] { mArgs });

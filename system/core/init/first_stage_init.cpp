@@ -220,7 +220,20 @@ bool LoadKernelModules(bool recovery, bool want_console, bool want_parallel, int
     }
     return true;
 }
+/*
+FirstStageMain 的主要工作总结
+主要通过 mount 挂载对应的文件系统,mkdir 创建对应的文件目录,并配置相应的访问权限.
+需要注意的是,这些文件只是在应用运行的时候存在,一旦应用运行结束就会随着应用一起消失.
+挂载的文件系统主要有四类：
+1. tmpfs: 一种虚拟内存文件系统,它会将所有的文件存储在虚拟内存中.由于 tmpfs 是驻留在 RAM 的,因此它的内容是不持久的.断电后,tmpfs 的内容就消失了,这也是被称作 tmpfs 的根本原因.
+2. devpts: 为伪终端提供了一个标准接口,它的标准挂接点是 /dev/pts .只要 pty (pseudo-tty, 虚拟终端)的主复合设备 /dev/ptmx 被打开,就会在 /dev/pts 下动态的创建一个新的 pty 设备文件.
+3. proc: 也是一个虚拟文件系统,它可以看作是内核内部数据结构的接口,通过它我们可以获得系统的信息,同时也能够在运行时修改特定的内核参数.
+4. sysfs: 与 proc 文件系统类似,也是一个不占有任何磁盘空间的虚拟文件系统.它通常被挂接在 /sys 目录下.
+在 FirstStageMain 还会通过 InitKernelLogging(argv) 来初始化 log 日志系统.
+此时 Android 还没有自己的系统日志,采用 kernel 的log 系统,打开的设备节点 /dev/kmsg,那么可通过 cat /dev/kmsg 来获取内核 log.
 
+最后会通过 execv 方法传递对应的 path 与下一阶段的参数 selinux_setup .
+ */
 int FirstStageMain(int argc, char** argv) {
     if (REBOOT_BOOTLOADER_ON_PANIC) {
         InstallRebootSignalHandlers();
@@ -235,6 +248,14 @@ int FirstStageMain(int argc, char** argv) {
     // Clear the umask.
     umask(0);
 
+    // 创建于挂载相关文件系统
+    /*
+    clearenv()：清除当前进程的环境变量.
+    setenv()：设置环境变量.
+    mount()：挂载文件系统.
+    mkdir()：创建目录.
+    mknod()：创建设备节点.
+    */
     CHECKCALL(clearenv());
     CHECKCALL(setenv("PATH", _PATH_DEFPATH, 1));
     // Get the basic filesystem setup we need put together in the initramdisk
@@ -248,6 +269,7 @@ int FirstStageMain(int argc, char** argv) {
     CHECKCALL(mount("proc", "/proc", "proc", 0, "hidepid=2,gid=" MAKE_STR(AID_READPROC)));
 #undef MAKE_STR
     // Don't expose the raw commandline to unprivileged processes.
+    // 原始命令不可暴露给没有特权的进程
     CHECKCALL(chmod("/proc/cmdline", 0440));
     std::string cmdline;
     android::base::ReadFileToString("/proc/cmdline", &cmdline);
@@ -300,6 +322,8 @@ int FirstStageMain(int argc, char** argv) {
     SetStdioToDevNull(argv);
     // Now that tmpfs is mounted on /dev and we have /dev/kmsg, we can actually
     // talk to the outside world...
+    // tmpfs 已经挂载在 /dev下,并且已生成 /dev/kmsg,故可以与外界通信
+    // 初始化日志系统
     InitKernelLogging(argv);
 
     if (!errors.empty()) {
@@ -419,6 +443,7 @@ int FirstStageMain(int argc, char** argv) {
     setenv(kEnvFirstStageStartedAt, std::to_string(start_time.time_since_epoch().count()).c_str(),
            1);
 
+    // 进入下一阶段
     const char* path = "/system/bin/init";
     const char* args[] = {path, "selinux_setup", nullptr};
     auto fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
@@ -429,6 +454,7 @@ int FirstStageMain(int argc, char** argv) {
 
     // execv() only returns if an error happened, in which case we
     // panic and never fall through this conditional.
+    // 只有在错误发生的情况下 execv() 函数才会返回
     PLOG(FATAL) << "execv(\"" << path << "\") failed";
 
     return 1;

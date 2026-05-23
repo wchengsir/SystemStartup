@@ -89,10 +89,16 @@ public:
         hardware::IPCThreadState::self()->stopProcess();
     }
 
+    /*
+    每个 App 在启动前必须先创建一个进程, 该进程是由 Zygote 进程 fork 出来, 进程具有独立的资源空间, 用于承载 app 上运行的各种 Activity/Service 等组件,
+    进程在创建时候打开 Binder 驱动, 然后才能进行 Binder IPC 通讯, 如 startActivity() 调用流程 AMS 先检测目标进程是否启动, 若没则创建目标进程.
+    */
     virtual void onZygoteInit()
     {
+        // 创建 sp 智能指针引用的 ProcessState 对象,在其作用域结束后将自动释放
         sp<ProcessState> proc = ProcessState::self();
         ALOGV("App process: starting thread pool.\n");
+        // 创建 Binder 驱动并启动 Binder 线程池, 用于 binder 通信
         proc->startThreadPool();
     }
 
@@ -182,6 +188,7 @@ int main(int argc, char* const argv[])
       ALOGV("app_process main with argv: %s", argv_String.string());
     }
 
+    // 创建了 android 运行时环境
     AppRuntime runtime(argv[0], computeArgBlockSize(argc, argv));
     // Process command line arguments
     // ignore argv[0]
@@ -333,6 +340,7 @@ int main(int argc, char* const argv[])
     }
 
     if (zygote) {
+        // 执行 ZygoteInit.java 的 start 方法
         runtime.start("com.android.internal.os.ZygoteInit", args, zygote);
     } else if (!className.isEmpty()) {
         runtime.start("com.android.internal.os.RuntimeInit", args, zygote);

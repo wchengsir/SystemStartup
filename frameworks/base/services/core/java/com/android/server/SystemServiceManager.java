@@ -123,6 +123,9 @@ public final class SystemServiceManager implements Dumpable {
     @GuardedBy("mTargetUsers")
     @Nullable private TargetUser mCurrentUser;
 
+    // SystemServiceManager 对象主要用于管理 SystemService 的创建、启动等生命周期, SystemService 类是一个抽象类.
+    // 在SystemServiceManager 中都是通过反射创建 SystemService中对象的, 而且在 startService(@NonNull final SystemService service) 方法中,
+    // 会将 SystemService 添加到 mServices 中, 并调用 onStart() 方法
     SystemServiceManager(Context context) {
         mContext = context;
         mServices = new ArrayList<>();
@@ -137,6 +140,7 @@ public final class SystemServiceManager implements Dumpable {
      * @return The service instance.
      */
     public SystemService startService(String className) {
+        // 通过反射根据类名, 拿到类对象
         final Class<SystemService> serviceClass = loadClassFromLoader(className,
                 this.getClass().getClassLoader());
         return startService(serviceClass);
@@ -201,6 +205,7 @@ public final class SystemServiceManager implements Dumpable {
      * @return The service instance, never null.
      * @throws RuntimeException if the service fails to start.
      */
+    // 可以看到大多数服务都是通过 mSystemServiceManager.startService 来启动, 接下来看看 startService 方法内容.
     public <T extends SystemService> T startService(Class<T> serviceClass) {
         try {
             final String name = serviceClass.getName();
@@ -214,6 +219,7 @@ public final class SystemServiceManager implements Dumpable {
             }
             final T service;
             try {
+                // 反射拿到该 Java 类
                 Constructor<T> constructor = serviceClass.getConstructor(Context.class);
                 service = constructor.newInstance(mContext);
             } catch (InstantiationException ex) {
@@ -230,6 +236,7 @@ public final class SystemServiceManager implements Dumpable {
                         + ": service constructor threw an exception", ex);
             }
 
+            // 将当前服务(Java类)加入 SystemService 服务队列中, 统一管理.
             startService(service);
             return service;
         } finally {
@@ -237,6 +244,7 @@ public final class SystemServiceManager implements Dumpable {
         }
     }
 
+    // 可以看到 startService 方法就是反射拿到服务类, 然后加入队列中, 调用其 onStart 方法进行启动.
     public void startService(@NonNull final SystemService service) {
         // Check if already started
         String className = service.getClass().getName();
@@ -244,6 +252,7 @@ public final class SystemServiceManager implements Dumpable {
             Slog.i(TAG, "Not starting an already started service " + className);
             return;
         }
+        // 将当前服务加入 mServices 队列中.
         mServiceClassnames.add(className);
 
         // Register it.
@@ -252,6 +261,7 @@ public final class SystemServiceManager implements Dumpable {
         // Start it.
         long time = SystemClock.elapsedRealtime();
         try {
+            // 调用当前服务的 onStart 来启动服务.
             service.onStart();
         } catch (RuntimeException ex) {
             throw new RuntimeException("Failed to start service " + service.getClass().getName()

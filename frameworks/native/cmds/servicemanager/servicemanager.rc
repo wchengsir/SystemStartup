@@ -1,3 +1,8 @@
+# Service Manager 的主程序,负责初始化 Binder 服务管理器和处理 Binder 通信相关的操作,确保 Binder 服务正常运行并处理通信事件.
+# 1. 初始化 Binder 驱动和 Binder 服务管理器.
+# 2. 注册 Service Manager 服务.
+# 3. 设置 Binder 通信的上下文对象和回调函数.
+# 4. 进入事件处理循环,等待和处理 Binder 通信的事件.
 service servicemanager /system/bin/servicemanager
     class core animation
     user system

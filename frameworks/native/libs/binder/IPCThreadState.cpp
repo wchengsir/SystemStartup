@@ -724,12 +724,16 @@ void IPCThreadState::processPostWriteDerefs()
     mPostWriteStrongDerefs.clear();
 }
 
+// 若 talkWithDriver 函数长期没有等到 IPC 请求或者 getAndExecuteCommand 函数执行超时, 且 isMain 为 false 时就跳出循环,
+// 并向 Binder 驱动发送 BC_EXIT_LOOPER 协议告知 Binder 驱动, 前面创建的这个线程它要退出 Binder 线程池了.
+// 所以这里就有一个面试题, Binder 驱动是什么时候启动的? 其实就是在 fork 进程成功之后, 处理进程启动的时候完成的, 具体函数就是在 ZygoteInit 的 nativeZygoteInit 方法.
 void IPCThreadState::joinThreadPool(bool isMain)
 {
     LOG_THREADPOOL("**** THREAD %p (PID %d) IS JOINING THE THREAD POOL\n", (void*)pthread_self(), getpid());
     pthread_mutex_lock(&mProcess->mThreadCountLock);
     mProcess->mCurrentThreads++;
     pthread_mutex_unlock(&mProcess->mThreadCountLock);
+    // 将协议写入到 IPCThreadState 的输出缓冲区
     mOut.writeInt32(isMain ? BC_ENTER_LOOPER : BC_REGISTER_LOOPER);
 
     mIsLooper = true;
@@ -756,6 +760,7 @@ void IPCThreadState::joinThreadPool(bool isMain)
 
     mOut.writeInt32(BC_EXIT_LOOPER);
     mIsLooper = false;
+    // false 代表 bwr 数据的 read_buffer 为空
     talkWithDriver(false);
     pthread_mutex_lock(&mProcess->mThreadCountLock);
     LOG_ALWAYS_FATAL_IF(mProcess->mCurrentThreads == 0,

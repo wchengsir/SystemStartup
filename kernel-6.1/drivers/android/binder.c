@@ -6253,6 +6253,7 @@ static int binder_mmap(struct file *filp, struct vm_area_struct *vma)
 	return binder_alloc_mmap_handler(&proc->alloc, vma);
 }
 
+// 这样 Client 进程打开 Binder 驱动时调用 binder_open(), 就将当前进程的 task_struct 进程描述符绑定到了对应的 binder_proc 的 tsk 字段里.也就能获取 Client 进程的 uid 了.
 static int binder_open(struct inode *nodp, struct file *filp)
 {
 	struct binder_proc_wrap *proc_wrap;
@@ -6274,6 +6275,7 @@ static int binder_open(struct inode *nodp, struct file *filp)
 	spin_lock_init(&proc->inner_lock);
 	spin_lock_init(&proc->outer_lock);
 	get_task_struct(current->group_leader);
+	// 这里的 current 表示的是当前的进程
 	proc->tsk = current->group_leader;
 	proc->cred = get_cred(filp->f_cred);
 	INIT_LIST_HEAD(&proc->todo);

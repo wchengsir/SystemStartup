@@ -41,6 +41,7 @@ public final class LocalServices {
      * @param type The type of service.
      * @return The service object.
      */
+    // 返回实现指定接口的本地服务实例对象
     @SuppressWarnings("unchecked")
     public static <T> T getService(Class<T> type) {
         synchronized (sLocalServiceObjects) {
@@ -51,6 +52,7 @@ public final class LocalServices {
     /**
      * Adds a service instance of the specified interface to the global registry of local services.
      */
+    // 将指定接口的服务实例添加到本地服务的全局注册表中
     public static <T> void addService(Class<T> type, T service) {
         synchronized (sLocalServiceObjects) {
             if (sLocalServiceObjects.containsKey(type)) {
@@ -63,6 +65,7 @@ public final class LocalServices {
     /**
      * Remove a service instance, must be only used in tests.
      */
+    // 删除服务实例, 只能在测试中使用
     @VisibleForTesting
     public static <T> void removeServiceForTest(Class<T> type) {
         synchronized (sLocalServiceObjects) {

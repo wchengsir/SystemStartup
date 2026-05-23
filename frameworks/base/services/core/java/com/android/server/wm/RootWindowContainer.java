@@ -1458,6 +1458,7 @@ class RootWindowContainer extends WindowContainer<DisplayContent>
                 || mWmService.shouldPlacePrimaryHomeOnDisplay(
                         taskDisplayArea.getDisplayId(), userId)) {
             homeIntent = mService.getHomeIntent();
+            // 根据 intent 中携带的 ComponentName, 利用 PKMS 得到 ActivityInfo
             aInfo = resolveHomeActivity(userId, homeIntent);
         } else if (shouldPlaceSecondaryHomeOnDisplayArea(taskDisplayArea)) {
             Pair<ActivityInfo, Intent> info = resolveSecondaryHomeActivity(userId, taskDisplayArea);
@@ -1488,6 +1489,7 @@ class RootWindowContainer extends WindowContainer<DisplayContent>
         // actually launched.
         final String myReason = reason + ":" + userId + ":" + UserHandle.getUserId(
                 aInfo.applicationInfo.uid) + ":" + taskDisplayArea.getDisplayId();
+        // 启动 Home Activity -- Launcher
         mService.getActivityStartController().startHomeActivity(homeIntent, aInfo, myReason,
                 taskDisplayArea);
         return true;

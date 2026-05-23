@@ -517,6 +517,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
+// Activity 的管理和调度放入到 ATMS 中执行, AMS 中保留 service, broadcast, provider 的管理和调度. 
+// 构造函数初始化主要工作就是初始化一些变量, 供之后的 service, broadcast, provider 的管理和调度.
 public class ActivityManagerService extends IActivityManager.Stub
         implements Watchdog.Monitor, BatteryStatsImpl.BatteryCallback, ActivityManagerGlobalLock {
 
@@ -1995,25 +1997,47 @@ public class ActivityManagerService extends IActivityManager.Stub
         }
     }
 
-
+    /*
+    setSystemProcess 该方法主要业务:
+    1. 把 AMS 作为 name = activity 添加到 systemserver 进程中管理;
+    2. 注册 procstats 服务(进程状态), meminfo 服务(内存信息), gfxinfo 服务(图像信息), dbinfo 服务(数据库信息), cpuinfo 服务(cup信息),
+    permission 服务(权限控制信息), processinfo 服务(进程信息), cacheinfo 服务(cache 信息)注册到 systemserver 进程中进行管理;
+    3. 获取 package="android" 的 ApplicationInfo, 为 ActivityThread 安装相关 system application 信息;
+    4. 为 systemserver 主进程开辟一个 ProcessRecord 来维护进程的相关信息.
+    */
     public void setSystemProcess() {
         try {
+            // 1. 注册一些服务到 ServiceManager: 包括 activity 、procstat s、meminfo 、gfxinfo 、dbinfo 、permission 、processinfo
+            // 把 AMS 注册到 systemserver 进程中管理: activity
             ServiceManager.addService(Context.ACTIVITY_SERVICE, this, /* allowIsolated= */ true,
                     DUMP_FLAG_PRIORITY_CRITICAL | DUMP_FLAG_PRIORITY_NORMAL | DUMP_FLAG_PROTO);
+            // 注册进程状态服务: procstats
             ServiceManager.addService(ProcessStats.SERVICE_NAME, mProcessStats);
+            // 注册内存信息服务: meminfo
             ServiceManager.addService("meminfo", new MemBinder(this), /* allowIsolated= */ false,
                     DUMP_FLAG_PRIORITY_HIGH);
+            // 注册图像信息服务和数据库信息服务: gfxinfo, dbinfo
             ServiceManager.addService("gfxinfo", new GraphicsBinder(this));
             ServiceManager.addService("dbinfo", new DbBinder(this));
+            // 注册 cupinfo 服务到 systemserver 进程中, CUP 信息
             mAppProfiler.setCpuInfoService();
+            // 注册权限服务、进程信息服务、缓存信息服务: permission, processinfo, cacheinfo
             ServiceManager.addService("permission", new PermissionController(this));
             ServiceManager.addService("processinfo", new ProcessInfoService(this));
             ServiceManager.addService("cacheinfo", new CacheBinder(this));
 
+            // 2. 通过解析 framework-res.apk 里的 AndroidManifest.xml 获得 ApplicationInfo
+            // getApplicationInfo() 这里会通过 PackageManagerService.java 的 getApplicationInfo() 方法去获取 Application的信息:
+            // 获取 package="android" 的 ApplicationInfo, 为 ActivityThread 安装相关 system application 信息; 在后边的章节中介绍了 AMS 的这个 mSystemThread,
+            // 这个实际上是 systemserver 进程的主线程, 所以此处是在 systemserver 进程中安装了 framework-res.apk,(之后系统还会安装 SettingsProvider.apk).
+            // 此处安装的是 framework-res.apk. 因为只有该 apk 的 AndroidManifest.xml 中 package="android" 且是 SYSTEM_UID
             ApplicationInfo info = mContext.getPackageManager().getApplicationInfo(
                     "android", STOCK_PM_FLAGS | MATCH_SYSTEM_ONLY);
+            // 3. 为 ActivityThread 安装 system application 相关信息,
+            // 将 framework-res.apk 对应的A pplicationInfo 安装到 LoadedApk 中的 mApplicationInfo
             mSystemThread.installSystemApplicationInfo(info, getClass().getClassLoader());
 
+            // 4. 为 systemserver 主进程开辟一个 ProcessRecord 来维护进程的相关信息
             synchronized (this) {
                 ProcessRecord app = mProcessList.newProcessRecordLocked(info, info.processName,
                         false,
@@ -2239,12 +2263,17 @@ public class ActivityManagerService extends IActivityManager.Stub
         }
     }
 
+    // SystemServer 中 startBootstrapServices() 方法启动 ATMS 后, 紧接就是去启动 AMS.在 Android10 的版本中, Activity 的管理和调度移到 ATMS 中,
+    // AMS 负责 service,broadcast,provider 的管理和调度.
+    //从 SystemServiceManager() 中, 可以知道 SystemServiceManager.startService() 最终调用的是启动对象中的 onStart 方法,
+    // 因此 AMS 启动, 这里最终会调用 ActivityTaskManagerService.Lifecycle.onStart() 来启动 AMS 服务.
     public static final class Lifecycle extends SystemService {
         private final ActivityManagerService mService;
         private static ActivityTaskManagerService sAtm;
 
         public Lifecycle(Context context) {
             super(context);
+            // 1. 创建 ActivityManagerService, 得到对象, 传入 ATM 的对象
             mService = new ActivityManagerService(context, sAtm);
         }
 
@@ -2256,6 +2285,7 @@ public class ActivityManagerService extends IActivityManager.Stub
 
         @Override
         public void onStart() {
+            // 2. 启动 AMS 服务
             mService.start();
         }
 
@@ -2482,20 +2512,27 @@ public class ActivityManagerService extends IActivityManager.Stub
     public ActivityManagerService(Context systemContext, ActivityTaskManagerService atm) {
         LockGuard.installLock(this, LockGuard.INDEX_ACTIVITY);
         mInjector = new Injector(systemContext);
+        // 系统上下文, 由 systemserver 进程创建的, ContextImpl.getSystemContext() 得到的
         mContext = systemContext;
 
         mFactoryTest = FactoryTest.getMode();
+        // 取出的是 ActivityThread 的静态变量 sCurrentActivityThread
+        // 这意味着 mSystemThread 与 SystemServer 中的 ActivityThread 一致
         mSystemThread = ActivityThread.currentActivityThread();
         mUiContext = mSystemThread.getSystemUiContext();
 
         Slog.i(TAG, "Memory class: " + ActivityManager.staticGetMemoryClass());
 
+        // mHandler 和 mUiHandler 初始化
         mHandlerThread = new ServiceThread(TAG,
                 THREAD_PRIORITY_FOREGROUND, false /*allowIo*/);
         mHandlerThread.start();
+        // 处理 AMS 中消息的主力
         mHandler = new MainHandler(mHandlerThread.getLooper());
+        // UiHandler 对应于 Android 中的 UiThreads
         mUiHandler = mInjector.getUiHandler(this);
 
+        // mProcStartHandler 初始化
         mProcStartHandlerThread = new ServiceThread(TAG + ":procStart",
                 THREAD_PRIORITY_FOREGROUND, false /* allowIo */);
         mProcStartHandlerThread.start();
@@ -2537,16 +2574,20 @@ public class ActivityManagerService extends IActivityManager.Stub
                     foreConstants, backConstants);
         } else {
             mBroadcastQueues = new BroadcastQueue[4];
+            // 创建 BroadcastQueue 前台广播对象, 处理超时时长是 10s
             mBroadcastQueues[BROADCAST_QUEUE_FG] = new BroadcastQueueImpl(this, mHandler,
                     "foreground", foreConstants, false, ProcessList.SCHED_GROUP_DEFAULT);
+            // 创建 BroadcastQueue 后台广播对象, 处理超时时长是 60s
             mBroadcastQueues[BROADCAST_QUEUE_BG] = new BroadcastQueueImpl(this, mHandler,
                     "background", backConstants, true, ProcessList.SCHED_GROUP_BACKGROUND);
+            //创建 BroadcastQueue 分流广播对象, 处理超时时长是 60s
             mBroadcastQueues[BROADCAST_QUEUE_BG_OFFLOAD] = new BroadcastQueueImpl(this, mHandler,
                     "offload_bg", offloadConstants, true, ProcessList.SCHED_GROUP_BACKGROUND);
             mBroadcastQueues[BROADCAST_QUEUE_FG_OFFLOAD] = new BroadcastQueueImpl(this, mHandler,
                     "offload_fg", foreConstants, true, ProcessList.SCHED_GROUP_BACKGROUND);
         }
 
+        // 创建 ActiveServices 对象, 用于管理 ServiceRecord 对象
         mServices = new ActiveServices(this);
         mCpHelper = new ContentProviderHelper(this, true);
         mPackageWatchdog = PackageWatchdog.getInstance(mUiContext);
@@ -2556,6 +2597,7 @@ public class ActivityManagerService extends IActivityManager.Stub
         final File systemDir = SystemServiceManager.ensureSystemDir();
 
         // TODO: Move creation of battery stats service outside of activity manager service.
+        // 初始化 BatteryStatsService
         mBatteryStatsService = BatteryStatsService.create(systemContext, systemDir,
                 BackgroundThread.getHandler(), this);
         mOnBattery = DEBUG_POWER ? true
@@ -2582,9 +2624,12 @@ public class ActivityManagerService extends IActivityManager.Stub
         mTrackingAssociations = "1".equals(SystemProperties.get("debug.track-associations"));
         mIntentFirewall = new IntentFirewall(new IntentFirewallInterface(), mHandler);
 
+        // 持有 atm 引用, 并调用其 initialize()
         mActivityTaskManager = atm;
+        // 进一步初始化 ATMS
         mActivityTaskManager.initialize(mIntentFirewall, mPendingIntentController,
                 DisplayThread.get().getLooper());
+        // 获取其 local service 对象
         mAtmInternal = LocalServices.getService(ActivityTaskManagerInternal.class);
 
         mHiddenApiBlacklist = new HiddenApiSettings(mHandler, mContext);
@@ -2612,15 +2657,23 @@ public class ActivityManagerService extends IActivityManager.Stub
         mComponentAliasResolver = new ComponentAliasResolver(this);
     }
 
+    // 设置 SystemServiceManager
     public void setSystemServiceManager(SystemServiceManager mgr) {
         mSystemServiceManager = mgr;
     }
 
+    // 设置 Installer
     public void setInstaller(Installer installer) {
         mInstaller = installer;
     }
 
+    /*
+    ActivityManagerService.start() 该方法主要工作有:
+    1. 启动 CPU 监控线程, 在启动 CPU 监控线程之前, 首先将进程复位;
+    2. 注册电池状态服务和权限管理服务.
+    */
     private void start() {
+        // 注册电池状态和权限管理服务
         mBatteryStatsService.publish();
         mAppOpsService.publish();
         mProcessStats.publish();
@@ -2637,6 +2690,7 @@ public class ActivityManagerService extends IActivityManager.Stub
     public void initPowerManagement() {
         mActivityTaskManager.onInitPowerManagement();
         mBatteryStatsService.initPowerManagement();
+        // AMS 持有 PowerManagerInternal service 引用
         mLocalPowerManager = LocalServices.getService(PowerManagerInternal.class);
     }
 
@@ -6747,9 +6801,11 @@ public class ActivityManagerService extends IActivityManager.Stub
 
         synchronized (this) {
             try {
+                // 从 PKMS 中得到 persistent 为 1 的 ApplicationInfo
                 final List<ApplicationInfo> apps = AppGlobals.getPackageManager()
                         .getPersistentApplications(STOCK_PM_FLAGS | matchFlags).getList();
                 for (ApplicationInfo app : apps) {
+                    // 由于 framework-res.apk 已经由系统启动, 所以此处不再启动它
                     if (!"android".equals(app.packageName)) {
                         final ProcessRecord proc = addAppLocked(
                                 app, null, false, null /* ABI override */,
@@ -8511,10 +8567,16 @@ public class ActivityManagerService extends IActivityManager.Stub
     /**
      * Ready. Set. Go!
      */
+    // AMS 的 systemReady 处理分为三个阶段:
+    // 阶段1: 主要是调用一些关键服务的初始化函数, 然后杀死那些没有 FLAG_PERSISTENT 却在 AMS 启动完成前已经存在的进程, 同时获取一些配置参数.
+    // 需要注意的是, 由于只有 Java 进程才会向 AMS 注册, 而一般的 Native 进程不会向 AMS 注册, 因此此处杀死的进程是 Java 进程.
+    // 阶段2: 执行 goingCallback 的处理, 主要的工作就是通知一些服务可以进行 systemReady 、systemRunning 相关的工作, 并进行启动服务或应用进程的工作.
+    // 阶段3: 启动 Home Activity, 当启动结束, 并发送 ACTION_BOOT_COMPLETED 广播时 ,AMS 的启动过程告一段落.
     public void systemReady(final Runnable goingCallback, @NonNull TimingsTraceAndSlog t) {
         t.traceBegin("PhaseActivityManagerReady");
         mSystemServiceManager.preSystemReady();
         synchronized(this) {
+            // 第一次进入 mSystemReady 为 false,不走该流程
             if (mSystemReady) {
                 // If we're done calling all the receivers, run the next "boot phase" passed in
                 // by the SystemServer
@@ -8528,6 +8590,8 @@ public class ActivityManagerService extends IActivityManager.Stub
             t.traceBegin("controllersReady");
             mLocalDeviceIdleController =
                     LocalServices.getService(DeviceIdleInternal.class);
+            // 这一部分主要是调用一些关键服务 SystemReady 相关的函数,
+            // 进行一些等待 AMS 初始完, 才能进行的工作
             mActivityTaskManager.onSystemReady();
             // Make sure we have the current profile info, since it is needed for security checks.
             mUserController.onSystemReady();
@@ -8547,8 +8611,11 @@ public class ActivityManagerService extends IActivityManager.Stub
         t.traceBegin("killProcesses");
         ArrayList<ProcessRecord> procsToKill = null;
         synchronized(mPidsSelfLocked) {
+            // mPidsSelfLocked 中保存当前正在运行的所有进程的信息
             for (int i=mPidsSelfLocked.size()-1; i>=0; i--) {
                 ProcessRecord proc = mPidsSelfLocked.valueAt(i);
+                // 在 AMS 启动完成前, 如果没有 FLAG_PERSISTENT 标志的进程已经启动了, 
+                // 就将这个进程加入到 procsToKill 中
                 if (!isAllowedWhileBooting(proc.info)) {
                     if (procsToKill == null) {
                         procsToKill = new ArrayList<ProcessRecord>();
@@ -8558,6 +8625,7 @@ public class ActivityManagerService extends IActivityManager.Stub
             }
         }
 
+        // 收集已经启动的进程并杀死, 排除 persistent 常驻进程
         synchronized(this) {
             if (procsToKill != null) {
                 for (int i = procsToKill.size() - 1; i >= 0; i--) {
@@ -8573,6 +8641,7 @@ public class ActivityManagerService extends IActivityManager.Stub
             // Now that we have cleaned up any update processes, we
             // are ready to start launching real processes and know that
             // we won't trample on them any more.
+            // 至此系统准备完毕
             mProcessesReady = true;
         }
         t.traceEnd(); // KillProcesses
@@ -8613,6 +8682,7 @@ public class ActivityManagerService extends IActivityManager.Stub
         }
         t.traceEnd();
 
+        // 1. 调用参数传入的 runnable 对象, SystemServer 中有具体的定义(startOtherServices -> mActivityManagerService.systemReady(() -> {...})
         if (goingCallback != null) goingCallback.run();
 
         t.traceBegin("getCurrentUser"); // should be fast, but these methods acquire locks
@@ -8646,6 +8716,7 @@ public class ActivityManagerService extends IActivityManager.Stub
             // Only start up encryption-aware persistent apps; once user is
             // unlocked we'll come back around and start unaware apps
             t.traceBegin("startPersistentApps");
+            // 2. 启动 persistent 为 1 的a pplication 所在的进程
             startPersistentApps(PackageManager.MATCH_DIRECT_BOOT_AWARE);
             t.traceEnd();
 
@@ -8673,6 +8744,7 @@ public class ActivityManagerService extends IActivityManager.Stub
             // to a secondary user.
             // TODO(b/266158156): this workaround shouldn't be necessary once we move
             // the headless-user start logic to UserManager-land.
+            // a. 通过 ATM, 启动 Home Activity
             if (isBootingSystemUser && !UserManager.isHeadlessSystemUserMode()) {
                 t.traceBegin("startHomeOnAllDisplays");
                 mAtmInternal.startHomeOnAllDisplays(currentUserId, "systemReady");
@@ -8683,7 +8755,7 @@ public class ActivityManagerService extends IActivityManager.Stub
             mAtmInternal.showSystemReadyErrorDialogsIfNeeded();
             t.traceEnd();
 
-
+            // 调用所有系统服务的 onStartUser 接口
             if (isBootingSystemUser) {
                 // Need to send the broadcasts for the system user here because
                 // UserController#startUserInternal will not send them for the system user starting,

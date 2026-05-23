@@ -562,6 +562,7 @@ public abstract class SystemService {
      *
      * @hide
      */
+    // 调用 ServiceManager.addService 加入到 binder 线程池中, 而 ServiceManager 服务早就在 servicemanager.rc 文件中作为核心服务启动了
     protected final void publishBinderService(String name, IBinder service,
             boolean allowIsolated, int dumpPriority) {
         ServiceManager.addService(name, service, allowIsolated, dumpPriority);

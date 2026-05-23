@@ -134,18 +134,25 @@ public class ZygoteInit {
      */
     private static ClassLoader sCachedSystemServerClassLoader = null;
 
+    // preload() 的作用就是提前将需要的资源加载到 VM 中, 比如 class 、 resource 等
+    // preloadClassess 将 framework.jar 里的 preloaded-classes 定义的所有 class load 到内存里, preloaded-classes 编译 Android 后可以在 framework/base下找到.
+    // 而 preloadResources 将系统的 Resource(不是在用户 apk 里定义的 resource)load 到内存.
+    // 资源 preload 到 Zygoted 的进程地址空间, 所有 fork 的子进程将共享这份空间而无需重新 load, 这大大减少了应用程序的启动时间,但反过来增加了系统的启动时间.
+    // 通过对 preload 类和资源数目进行调整可以加快系统启动. Preload 也是 Android 启动最耗时的部分之一
     static void preload(TimingsTraceLog bootTimingsTraceLog) {
         Log.d(TAG, "begin preload");
         bootTimingsTraceLog.traceBegin("BeginPreload");
         beginPreload();
         bootTimingsTraceLog.traceEnd(); // BeginPreload
         bootTimingsTraceLog.traceBegin("PreloadClasses");
+        // 加载指定的类到内存并且初始化, 使用的 Class.forName(class, true, null);方式
         preloadClasses();
         bootTimingsTraceLog.traceEnd(); // PreloadClasses
         bootTimingsTraceLog.traceBegin("CacheNonBootClasspathClassLoaders");
         cacheNonBootClasspathClassLoaders();
         bootTimingsTraceLog.traceEnd(); // CacheNonBootClasspathClassLoaders
         bootTimingsTraceLog.traceBegin("PreloadResources");
+        // 加载Android通用的资源, 比如 drawable 、color ...
         preloadResources();
         bootTimingsTraceLog.traceEnd(); // PreloadResources
         Trace.traceBegin(Trace.TRACE_TAG_DALVIK, "PreloadAppProcessHALs");
@@ -154,10 +161,13 @@ public class ZygoteInit {
         Trace.traceBegin(Trace.TRACE_TAG_DALVIK, "PreloadGraphicsDriver");
         maybePreloadGraphicsDriver();
         Trace.traceEnd(Trace.TRACE_TAG_DALVIK);
+        // 加载共用的 Library
         preloadSharedLibraries();
+        // 加载 Text 资源, 字体等
         preloadTextResources();
         // Ask the WebViewFactory to do any initialization that must run in the zygote process,
         // for memory sharing purposes.
+        // 为了内存共享, WebViewFactory 进行任何初始化都要在 Zygote 进程中
         WebViewFactory.prepareWebViewInZygote();
         endPreload();
         warmUpJcaProviders();
@@ -517,6 +527,9 @@ public class ZygoteInit {
      * Runs several special GCs to try to clean up a few generations of softly- and final-reachable
      * objects, along with any other garbage. This is only useful just before a fork().
      */
+    // gc() 调用只是通知 VM 进行垃圾回收, 是否回收, 什么时候回收全由 VM 内部算法决定.
+    // GC 的回收有一个复杂的状态机控制, 通过多次调用, 可以使得尽可能多的资源得到回收.
+    // gc() 必须在 fork 之前完成(接下来的 StartSystemServer 就会有 fork 操作), 这样将来被复制出来的子进程才能有尽可能少的垃圾内存没有释放
     private static void gcAndFinalize() {
         ZygoteHooks.gcAndFinalize();
     }
@@ -524,6 +537,11 @@ public class ZygoteInit {
     /**
      * Finish remaining work for the newly forked system server process.
      */
+    // ZygoteInit.forkSystemServer() 方法 fork 出一个新的进程, 这个进程就是 SystemServer 进程.
+    // fork出来的子进程在 handleSystemServerProcess 里开始初始化工作,
+    // 主要工作分为:
+    // 1. prepareSystemServerProfile() 方法中将 SYSTEMSERVERCLASSPATH 中的 AppInfo 加载到 VM中.
+    // 2.判断 fork args 中是否有 invokWith 参数, 如果有则进行 WrapperInit.execApplication.如果没有则调用
     private static Runnable handleSystemServerProcess(ZygoteArguments parsedArgs) {
         // set umask to 0077 so new files and directories will default to owner-only permissions.
         Os.umask(S_IRWXG | S_IRWXO);
@@ -544,6 +562,7 @@ public class ZygoteInit {
                     final String systemServerPaths = standaloneSystemServerJars != null
                             ? String.join(":", systemServerClasspath, standaloneSystemServerJars)
                             : systemServerClasspath;
+                    // 将 SYSTEMSERVERCLASSPATH 中的 AppInfo 加载到 VM 中
                     prepareSystemServerProfile(systemServerPaths);
                 } catch (Exception e) {
                     Log.wtf(TAG, "Failed to set up system server profile", e);
@@ -564,6 +583,7 @@ public class ZygoteInit {
                 args = amendedArgs;
             }
 
+            // 判断 fork args 中是否有 invokWith 参数，如果有则进行 WrapperInit.execApplication
             WrapperInit.execApplication(parsedArgs.mInvokeWith,
                     parsedArgs.mNiceName, parsedArgs.mTargetSdkVersion,
                     VMRuntime.getCurrentInstructionSet(), null, args);
@@ -578,6 +598,7 @@ public class ZygoteInit {
             /*
              * Pass the remaining arguments to SystemServer.
              */
+            // 调用 zygoteInit. com.android.server.SystemServer 即解析到的 parsedArgs.mRemainingArgs
             return ZygoteInit.zygoteInit(parsedArgs.mTargetSdkVersion,
                     parsedArgs.mDisabledCompatChanges,
                     parsedArgs.mRemainingArgs, cl);
@@ -714,6 +735,17 @@ public class ZygoteInit {
      * @return A {@code Runnable} that provides an entrypoint into system_server code in the child
      * process; {@code null} in the parent.
      */
+    // 为 system server 进程准备参数和 forks. 在子进程中返回一个提供进入 system server 代码入口点的 Runnable 并且在父进程中返回 null.
+    /*
+    在这里引申一下, 我么经常说 fork一个进程. 那么, 什么是fork? fork是一个分叉函数, 一个现有进程可以调用 fork 函数创建一个新进程.
+    由 fork 创建的新进程被称为子进程. fork 函数被调用一次但返回两次, 两次返回的唯一区别是子进程中返回0值而父进程中返回子进程 ID.
+    forkSystemServer方法的主要工作流程是:
+    1. 获取 POSIX(可移植操作系统接口)功能列表的相关位数: posixCapabilitiesAsBits
+    2. 放弃一些容器运行时不可用的功能: 逻辑运算符&和|
+    3. 硬编码命令行启动 system server
+    4. 发送 fork 一个 system server 子进程的请求: Zygote.forkSystemServer
+    5. 如果pid是0, 说明 system server 启动成功. 关闭 socket, 并且做一些启动 system server 剩余的工作: handleSystemServerProcess(parsedArgs)
+    */
     private static Runnable forkSystemServer(String abiList, String socketName,
             ZygoteServer zygoteServer) {
         long capabilities = posixCapabilitiesAsBits(
@@ -744,6 +776,7 @@ public class ZygoteInit {
                 (Integer.toUnsignedLong(data[1].effective) << 32);
 
         /* Hardcoded command line to start the system server */
+        // systemServer 创建时需要的信息, 命令行来启动 SystemServer
         String[] args = {
                 "--setuid=1000",
                 "--setgid=1000",
@@ -755,6 +788,7 @@ public class ZygoteInit {
                 "--target-sdk-version=" + VMRuntime.SDK_VERSION_CUR_DEVELOPMENT,
                 "com.android.server.SystemServer",
         };
+        // 处理与 zygote spawner 相关的 args 的参数解析
         ZygoteArguments parsedArgs;
 
         int pid;
@@ -767,7 +801,9 @@ public class ZygoteInit {
                 throw new AssertionError("Unexpected argument error for forking system server", e);
             }
             commandBuffer.close();
+            // 检查是否设置了调试器相关的系统属性
             Zygote.applyDebuggerSystemProperty(parsedArgs);
+            // 检查是否使用了 --invoke-with 参数来运行应用程序. 会设置 InvokeWith 参数, 这个参数在接下来的初始化逻辑中会有调用
             Zygote.applyInvokeWithSystemProperty(parsedArgs);
 
             if (Zygote.nativeSupportsMemoryTagging()) {
@@ -802,6 +838,7 @@ public class ZygoteInit {
             }
 
             /* Request to fork the system server process */
+            // 请求 fork SystemServer 进程
             pid = Zygote.forkSystemServer(
                     parsedArgs.mUid, parsedArgs.mGid,
                     parsedArgs.mGids,
@@ -814,11 +851,15 @@ public class ZygoteInit {
         }
 
         /* For child process */
+        // 如果是第一次创建的话 pid == 0
         if (pid == 0) {
+            // 这里已经是子进程了
             if (hasSecondZygote(abiList)) {
                 waitForSecondaryZygote(socketName);
             }
 
+            // SyetemServer 进程是复制了 Zygote 进程的地址空间, 因此也会得到 Zygote 进程创建的 Socket, 
+            // 这个 Socket 对于 SyetemServer 进程没有用处,因此, 需要关闭该 Socket
             zygoteServer.closeServerSocket();
             return handleSystemServerProcess(parsedArgs);
         }
@@ -852,6 +893,7 @@ public class ZygoteInit {
      *
      * @param argv  Command line arguments used to specify the Zygote's configuration.
      */
+   // 执行 ZygoteInit.java 的 main() 方法, 首次进入 Java 世界
     @UnsupportedAppUsage
     public static void main(String[] argv) {
         ZygoteServer zygoteServer = null;
@@ -862,6 +904,7 @@ public class ZygoteInit {
 
         // Zygote goes into its own process group.
         try {
+            // 设置进程组 id
             Os.setpgid(0, 0);
         } catch (ErrnoException ex) {
             throw new RuntimeException("Failed to setpgid(0,0)", ex);
@@ -878,6 +921,7 @@ public class ZygoteInit {
             TimingsTraceLog bootTimingsTraceLog = new TimingsTraceLog(bootTimeTag,
                     Trace.TRACE_TAG_DALVIK);
             bootTimingsTraceLog.traceBegin("ZygoteInit");
+            // 创建子进程之前执行一些预先的初始化操作
             RuntimeInit.preForkInit();
 
             boolean startSystemServer = false;
@@ -885,6 +929,7 @@ public class ZygoteInit {
             String abiList = null;
             boolean enableLazyPreload = false;
             for (int i = 1; i < argv.length; i++) {
+                // 通过 jni 调用时设置, 还记得 app_main.cpp 中传的 start-system-server 参数吗, 在这里终于用到了
                 if ("start-system-server".equals(argv[i])) {
                     startSystemServer = true;
                 } else if ("--enable-lazy-preload".equals(argv[i])) {
@@ -921,6 +966,7 @@ public class ZygoteInit {
                 bootTimingsTraceLog.traceBegin("ZygotePreload");
                 EventLog.writeEvent(LOG_BOOT_PROGRESS_PRELOAD_START,
                         SystemClock.uptimeMillis());
+                // 加载动态库, 后续进行 jni 调用
                 preload(bootTimingsTraceLog);
                 EventLog.writeEvent(LOG_BOOT_PROGRESS_PRELOAD_END,
                         SystemClock.uptimeMillis());
@@ -929,22 +975,27 @@ public class ZygoteInit {
 
             // Do an initial gc to clean up after startup
             bootTimingsTraceLog.traceBegin("PostZygoteInitGC");
+            // 主动进行一次资源 GC
             gcAndFinalize();
             bootTimingsTraceLog.traceEnd(); // PostZygoteInitGC
 
             bootTimingsTraceLog.traceEnd(); // ZygoteInit
 
+            // 初始化函数, 用于在 Zygote 进程中初始化本地状态
             Zygote.initNativeState(isPrimaryZygote);
 
             ZygoteHooks.stopZygoteNoThreadCreation();
 
+            // 创建 ZygoteServer, ZygoteServer 用来监听来自应用程序的请求, 并根据请求创建相应的子进程
             zygoteServer = new ZygoteServer(isPrimaryZygote);
 
+            // zygote 进程会 fork 出 system_server 进程
             if (startSystemServer) {
                 Runnable r = forkSystemServer(abiList, zygoteSocketName, zygoteServer);
 
                 // {@code r == null} in the parent (zygote) process, and {@code r != null} in the
                 // child (system_server) process.
+                // zygote进程中, r == null; zygote子 进程(如 system_server 进程)中, r != null
                 if (r != null) {
                     r.run();
                     return;
@@ -955,6 +1006,7 @@ public class ZygoteInit {
 
             // The select loop returns early in the child process after a fork and
             // loops forever in the zygote.
+            // zygote进程会在 select loop 死循环; 而非 zygote 进程中之前已 return.
             caller = zygoteServer.runSelectLoop(abiList);
         } catch (Throwable ex) {
             Log.e(TAG, "System zygote died with fatal exception", ex);
@@ -1022,7 +1074,9 @@ public class ZygoteInit {
         RuntimeInit.redirectLogStreams();
 
         RuntimeInit.commonInit();
+        // Native 层 Zygote 初始化
         ZygoteInit.nativeZygoteInit();
+        // 启动进程业务逻辑
         return RuntimeInit.applicationInit(targetSdkVersion, disabledCompatChanges, argv,
                 classLoader);
     }

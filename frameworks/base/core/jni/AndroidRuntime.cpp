@@ -247,6 +247,7 @@ static const char* DISABLE_LOCK_PROFILING = "disable_lock_profiling";
 // Runtime option disabling lock profiling.
 static const char* kLockProfThresholdRuntimeOption = "-Xlockprofthreshold:0";
 
+// 全局静态 AndroidRuntime 对象指针, 在构造函数里赋值并保证进程单例
 static AndroidRuntime* gCurRuntime = NULL;
 
 /*
@@ -259,6 +260,8 @@ static void com_android_internal_os_RuntimeInit_nativeFinishInit(JNIEnv* env, jo
 
 static void com_android_internal_os_ZygoteInit_nativeZygoteInit(JNIEnv* env, jobject clazz)
 {
+    // 调用 AndroidRuntime 的纯虚函数 onZygoteInit()
+    // 故: 此时启动 app_main.cpp 中 onZygoteInit() 函数
     gCurRuntime->onZygoteInit();
 }
 
@@ -284,6 +287,7 @@ int register_com_android_internal_os_RuntimeInit(JNIEnv* env)
         methods, NELEM(methods));
 }
 
+// 通过 JNI 的 gRegJNI 数组, 可以看出 nativeZygoteInit 函数对应的是 JNI 文件 AndroidRuntime.cpp 的 register_com_android_internal_os_ZygoteInit_nativeZygoteInit 函数
 int register_com_android_internal_os_ZygoteInit_nativeZygoteInit(JNIEnv* env)
 {
     const JNINativeMethod methods[] = {
@@ -309,6 +313,7 @@ AndroidRuntime::AndroidRuntime(char* argBlockStart, const size_t argBlockLength)
     mOptions.setCapacity(20);
 
     assert(gCurRuntime == NULL);        // one per process
+    // gCurRuntime 被设置为 AndroidRuntime 对象自己
     gCurRuntime = this;
 }
 
@@ -634,6 +639,7 @@ bool AndroidRuntime::parseCompilerRuntimeOption(const char* property,
 int AndroidRuntime::startVm(JavaVM** pJavaVM, JNIEnv** pEnv, bool zygote, bool primary_zygote)
 {
     JavaVMInitArgs initArgs;
+    // 如下主要是为 ART 虚拟机准备启动参数
     char propBuf[PROPERTY_VALUE_MAX];
     char jniOptsBuf[sizeof("-Xjniopts:")-1 + PROPERTY_VALUE_MAX];
     char heapstartsizeOptsBuf[sizeof("-Xms")-1 + PROPERTY_VALUE_MAX];
@@ -1139,6 +1145,7 @@ int AndroidRuntime::startVm(JavaVM** pJavaVM, JNIEnv** pEnv, bool zygote, bool p
      * If this call succeeds, the VM is ready, and we can start issuing
      * JNI calls.
      */
+    // 前半部分是在处理虚拟机的启动参数, 处理完配置参数后, 会调用 libart.so 提供的一个接口: JNI_CreateJavaVM 函数
     if (JNI_CreateJavaVM(pJavaVM, pEnv, &initArgs) < 0) {
         ALOGE("JNI_CreateJavaVM failed\n");
         return -1;
@@ -1180,6 +1187,13 @@ jstring AndroidRuntime::NewStringLatin1(JNIEnv* env, const char* bytes) {
  * Passes the main function two arguments, the class name and the specified
  * options string.
  */
+/*
+AndroidRuntime.cpp 的 start 方法主要做了以下工作:
+1. 加载 libart.so
+2. 启动虚拟机
+3. 加载注册 JNI 方法
+4. 启动 Zygote
+*/
 void AndroidRuntime::start(const char* className, const Vector<String8>& options, bool zygote)
 {
     ALOGD(">>>>>> START %s uid %d <<<<<<\n",
@@ -1193,6 +1207,7 @@ void AndroidRuntime::start(const char* className, const Vector<String8>& options
      * 'startSystemServer == true' means runtime is obsolete and not run from
      * init.rc anymore, so we print out the boot start event here.
      */
+    // 根据 options 参数判断是否是第一次启动 zygote
     for (size_t i = 0; i < options.size(); ++i) {
         if (options[i] == startSystemServer) {
             primary_zygote = true;
@@ -1202,6 +1217,7 @@ void AndroidRuntime::start(const char* className, const Vector<String8>& options
         }
     }
 
+    // 设置 android root 目录环境变量
     const char* rootDir = getenv("ANDROID_ROOT");
     if (rootDir == NULL) {
         rootDir = "/system";
@@ -1234,17 +1250,21 @@ void AndroidRuntime::start(const char* className, const Vector<String8>& options
     //ALOGD("Found LD_ASSUME_KERNEL='%s'\n", kernelHack);
 
     /* start the virtual machine */
+    // 启动虚拟机, 并执行相应初始化操作的函数. startVm 函数会启动一个 Java 虚拟机, 并将其保存在 mJavaVM 变量中.
+    // 该函数会返回一个 JNIEnv 指针, 用于后续与 Java 层进行交互.
     JniInvocation jni_invocation;
     jni_invocation.Init(NULL);
     JNIEnv* env;
     if (startVm(&mJavaVM, &env, zygote, primary_zygote) != 0) {
         return;
     }
+    // 在虚拟机启动完成后执行一些初始化操作
     onVmCreated(env);
 
     /*
      * Register android functions.
      */
+    // 注册 Android 相关的本地方法
     if (startReg(env) < 0) {
         ALOGE("Unable to register all android natives\n");
         return;
@@ -1289,6 +1309,7 @@ void AndroidRuntime::start(const char* className, const Vector<String8>& options
             ALOGE("JavaVM unable to find main() in '%s'\n", className);
             /* keep going */
         } else {
+            // 调用 ZygoteInit 类的 main() 方法
             env->CallStaticVoidMethod(startClass, startMeth, strArray);
 
 #if 0
@@ -1497,6 +1518,7 @@ static int register_jni_procs(const RegJNIRec array[], size_t count, JNIEnv* env
 }
 
 static const RegJNIRec gRegJNI[] = {
+        // 本地实现函数
         REG_JNI(register_com_android_internal_os_RuntimeInit),
         REG_JNI(register_com_android_internal_os_ZygoteInit_nativeZygoteInit),
         REG_JNI(register_android_os_SystemClock),
@@ -1686,6 +1708,7 @@ static const RegJNIRec gRegJNI[] = {
      */
     env->PushLocalFrame(200);
 
+    // 批量注册所有 JNI 方法
     if (register_jni_procs(gRegJNI, NELEM(gRegJNI), env) < 0) {
         env->PopLocalFrame(NULL);
         return -1;

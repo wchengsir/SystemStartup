@@ -4,6 +4,8 @@
 # This is a common source of Android security bugs.
 #
 
+# 可以看到,在解析 init.rc 的配置中,在 late-init 阶段启动了 Zygote 进程.
+
 import /init.environ.rc
 import /system/etc/init/hw/init.usb.rc
 import /init.${ro.hardware}.rc
@@ -554,6 +556,7 @@ on late-init
     trigger load_bpf_programs
 
     # Now we can start zygote for devices with file based encryption
+    # 这里启动 zygote-start
     trigger zygote-start
 
     # Remove a file to wake up anything waiting for firmware.
